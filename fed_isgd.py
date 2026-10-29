@@ -82,82 +82,115 @@ def aggregate_fedavg(items_global, items_local, interact_count, updated_items, i
 
     return items_global, items_local
 
+# Evaluate the hit rate
+def evaluate_hit(items_global, items_local, user_id, user_vector, seen_online, item_id):
+    eval_start = time.perf_counter()
+    item_ids = list(items_global.keys())
+    item_vectors = [
+        items_local[user_id][iid] if iid in items_local[user_id]
+        else items_global[iid]
+        for iid in item_ids
+    ]
+    scores = np.dot(np.stack(item_vectors), user_vector)
 
-def agg_int(n, aggregations):
-    if aggregations <= 0 or n <= 0:
-        return []
-    if n < aggregations:
-        return list(range(1, n + 1))
-    base = n // aggregations
-    rem = n % aggregations
-    points = []
-    acc = 0
-    for i in range(aggregations):
-        acc += base + (1 if i < rem else 0)
-        points.append(acc)
-    return points
+    seen = seen_online.get(user_id, set())
+    if seen:
+        seen_positions = [
+            pos for pos, iid in enumerate(item_ids) if iid in seen
+        ]
+        scores[seen_positions] = -np.inf
+
+    top_k = min(k, len(item_ids))
+    top_k_positions = np.argpartition(-scores, top_k - 1)[:top_k]
+    top_k_items = {item_ids[pos] for pos in top_k_positions}
+    hit = item_id in top_k_items
+
+    return hit, time.perf_counter() - eval_start
 
 
+# Federated incremental training
 def test_incremental(items_global, test_data):
     users = {}
     items_local = {}
+    seen_online = {}
     interact_count = {}
     updated_items = set()
     item_users_updated = {}
     item_users_all = {}
 
     n = len(test_data)
-    agg_points = set(agg_int(n, aggregations))
+    aggregation_count = min(n, aggregations)
     agg_count = 0
-    # Snapshot congelado da matriz global: mesma versão p/ todos os clientes
-    # criados dentro do intervalo. Só muda na agregação.
+    next_aggregation = ((n + aggregation_count - 1) // aggregation_count if aggregation_count > 0 else None)
+
+    # Create a copy of the global model to be used for local updates, ensuring that the global model remains unchanged until the next agg step
     items_global_copy = {iid: v.copy() for iid, v in items_global.items()}
 
     logger.info(f'[INCREMENTAL] starting | samples={n} | aggregations={aggregations}')
     inc_start = time.perf_counter()
+    hits = 0
+    total_predictions = 0
+    total_hit_rate_time = 0.0
 
     for obs_count, (uid, item_id) in enumerate(test_data, start=1):
-        # New client
         if uid not in users:
             users[uid] = np.random.normal(0, 0.1, hidden_dim)
             items_local[uid] = {iid: v.copy() for iid, v in items_global_copy.items()}
 
         # New item
         if item_id not in items_global:
+            # Initialize the new item in the global model first (the item cannot exist in the local model if it doesn't exist in the global model)
             items_global[item_id] = np.random.normal(0, 0.1, hidden_dim)
             items_global_copy[item_id] = items_global[item_id].copy()
         if item_id not in items_local[uid]:
             items_local[uid][item_id] = items_global_copy[item_id].copy()
 
-        au = users[uid]
-        bi = items_local[uid][item_id]
+        pu = users[uid]
+        qi = items_local[uid][item_id]
 
-        err = 1.0 - np.dot(au, bi)
+        hit, hit_rate_time = evaluate_hit(items_global, items_local, uid, pu, seen_online, item_id)
+        if hit:
+            hits += 1
+        total_predictions += 1
+        total_hit_rate_time += hit_rate_time
 
-        new_au = au + lr * (err * bi - reg_u * au)
-        new_bi = bi + lr * (err * new_au - reg_v * bi)
-        users[uid] = new_au
-        items_local[uid][item_id] = new_bi
+        err = 1.0 - np.dot(pu, qi)
+
+        new_pu = pu + lr * (err * qi - reg_u * pu)
+        new_qi = qi + lr * (err * new_pu - reg_v * qi)
+        users[uid] = new_pu
+        items_local[uid][item_id] = new_qi
+        seen_online.setdefault(uid, set()).add(item_id)
 
         updated_items.add(item_id)
         interact_count[uid] = interact_count.get(uid, 0) + 1
         item_users_updated.setdefault(item_id, set()).add(uid)
         item_users_all.setdefault(item_id, set()).add(uid)
 
-        if obs_count in agg_points:
+        if next_aggregation is not None and obs_count >= next_aggregation:
             agg_count += 1
             agg_start = time.perf_counter()
             aggregate_fedavg(items_global, items_local, interact_count, updated_items,
                              item_users_updated, item_users_all)
-            # Nova versão global disponível p/ o próximo intervalo.
-            for iid, v in items_global.items():
-                items_global_copy[iid] = v.copy()
+
+            # Update the snapshot used to initialize clients in the next interval
+            items_global_copy = {iid: vector.copy() for iid, vector in items_global.items()}
             item_users_updated.clear()
             updated_items.clear()
             interact_count.clear()
-            logger.info(f'[Agg {agg_count}/{len(agg_points)} @obs={obs_count}] Time={time.perf_counter() - agg_start:.6f}s | items={len(items_global)}')
+            logger.info(f'[Agg {agg_count}/{aggregation_count} @obs={obs_count}] Time={time.perf_counter() - agg_start:.6f}s | items={len(items_global)}')
+
+            if agg_count < aggregation_count:
+                next_aggregation = (((agg_count + 1) * n + aggregation_count - 1) // aggregation_count)
 
     logger.info(f'[INCREMENTAL] Finished | Time={time.perf_counter() - inc_start:.2f}s')
+    if total_predictions > 0:
+        logger.info(f'HR@{k}: {hits / total_predictions:.4f}')
+        logger.info(f'Hit Rate Total Time: {total_hit_rate_time:.4f}s')
+        logger.info(
+            f'Hit Rate Avg Time: '
+            f'{total_hit_rate_time / total_predictions:.6f}s'
+        )
     return users, items_global, items_local
 
 
