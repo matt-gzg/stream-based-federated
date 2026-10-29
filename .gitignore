@@ -6,6 +6,7 @@ ml-test/
 
 
 .venv/
+.vscode/
 __pycache__/
 notes.txt
 agg_data.txt
