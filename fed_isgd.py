@@ -44,24 +44,23 @@ def train_batch(temp_users, items_global, train_data, epochs=b_iter):
         np.random.shuffle(data)
 
         for uid, item_id in data:
-            au = temp_users[uid]
-            bi = items_global[item_id]
+            pu = temp_users[uid]
+            qi = items_global[item_id]
 
-            err = 1.0 - np.dot(au, bi)
+            err = 1.0 - np.dot(pu, qi)
 
-            new_au = au + lr * (err * bi - reg_u * au)
-            new_bi = bi + lr * (err * new_au - reg_v * bi)
-            temp_users[uid] = new_au
-            items_global[item_id] = new_bi
+            new_pu = pu + lr * (err * qi - reg_u * pu)
+            new_qi = qi + lr * (err * new_pu - reg_v * qi)
+            temp_users[uid] = new_pu
+            items_global[item_id] = new_qi
 
         logger.info(f'[TRAIN-SERVER] epoch {count}/{epochs} | Time={time.perf_counter() - epoch_start:.2f}s')
 
     logger.info(f'[TRAIN-SERVER] Finished | Time={time.perf_counter() - train_start:.2f}s')
-    return items_global # só mantem os itens
+    return items_global # Keep the items
 
-
-def aggregate_fedavg(items_global, items_local, interact_count, updated_items,
-                      item_users_updated, item_users_all):
+# FedAvg for the global model
+def aggregate_fedavg(items_global, items_local, interact_count, updated_items, item_users_updated, item_users_all):
     for item_id in updated_items:
         total_interacs = 0
         weighted_sum = np.zeros(hidden_dim)
