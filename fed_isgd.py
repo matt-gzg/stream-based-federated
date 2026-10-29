@@ -20,6 +20,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Initialize the global model with random values for users and items.
 def init_global_model(data):
     users = {}
     items_global = {}
@@ -30,7 +31,7 @@ def init_global_model(data):
             items_global[item_id] = np.random.normal(0, 0.1, hidden_dim)
     return users, items_global
 
-
+# Train the global model in batch
 def train_batch(temp_users, items_global, train_data, epochs=b_iter):
     data = list(train_data)
     n = len(data)
