@@ -73,8 +73,12 @@ def aggregate_fedavg(items_global, items_local, interact_count, updated_items, i
         if total_interacs > 0:
             items_global[item_id] = weighted_sum / total_interacs
 
-            for uid in item_users_all[item_id]:
-                items_local[uid][item_id] = items_global[item_id].copy()
+    # Synchronize the complete global model with every existing client.
+    for uid in items_local:
+        items_local[uid] = {
+            item_id: item_vector.copy()
+            for item_id, item_vector in items_global.items()
+        }
 
     return items_global, items_local
 
