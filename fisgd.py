@@ -5,12 +5,6 @@ from params import *
 from load_cache import train_data, test_data
 from logs_paths import output_path
 
-"""
-1. The server initializes the system's global model. When the client connects to the system, a global item model already exists to be used for recommendation.
-2. 
-
-"""
-
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s | %(levelname)s | %(message)s',
@@ -219,3 +213,8 @@ if __name__ == '__main__':
     )
 
     main()
+
+"""
+Pontos de questão:
+- Fazer um dichai_full e copiar todos os itens do servidor mesmo ou guardar apenas os itens que o cliente interagiu e usar o fallback para os outros (meio que estamos fazendo o meio termo disso, mas também faz um pouco de sentido, já que satisfaz o fluxo do cliente receber o modelo no estado atual quando entra no sistema e após a agregação também)
+"""
