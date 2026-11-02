@@ -9,7 +9,7 @@ logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s | %(levelname)s | %(message)s',
     handlers=[
-        logging.FileHandler(output_path('isgd', 'geleia.log'), mode='w'),
+        logging.FileHandler(output_path('fisgd', 'fisgd.log'), mode='w'),
     ]
 )
 logger = logging.getLogger(__name__)
@@ -76,7 +76,7 @@ def aggregate_fedavg(items_global, items_local, interact_count, updated_items, i
 
     return items_global, items_local
 
-# Evaluate the hit rate
+# Evaluate the hit rate and NDCG
 def evaluate_hit(items_global, items_local, user_id, user_vector, seen_online, item_id):
     eval_start = time.perf_counter()
     item_ids = list(items_global.keys())
@@ -95,11 +95,18 @@ def evaluate_hit(items_global, items_local, user_id, user_vector, seen_online, i
         scores[seen_positions] = -np.inf
 
     top_k = min(k, len(item_ids))
-    top_k_positions = np.argpartition(-scores, top_k - 1)[:top_k]
+    ranked_positions = np.argsort(-scores)
+    top_k_positions = ranked_positions[:top_k]
     top_k_items = {item_ids[pos] for pos in top_k_positions}
     hit = item_id in top_k_items
 
-    return hit, time.perf_counter() - eval_start
+    if hit:
+        item_position = int(np.where(ranked_positions[:top_k] == item_ids.index(item_id))[0][0])
+        ndcg = 1.0 / np.log2(item_position + 2)
+    else:
+        ndcg = 0.0
+
+    return hit, ndcg, time.perf_counter() - eval_start
 
 
 # Federated incremental training
@@ -123,8 +130,9 @@ def test_incremental(items_global, test_data):
     logger.info(f'[INCREMENTAL] starting | samples={n} | aggregations={aggregations}')
     inc_start = time.perf_counter()
     hits = 0
+    ndcg_sum = 0.0
     total_predictions = 0
-    total_hit_rate_time = 0.0
+    total_evaluation_time = 0.0
 
     for obs_count, (uid, item_id) in enumerate(test_data, start=1):
         if uid not in users:
@@ -142,11 +150,14 @@ def test_incremental(items_global, test_data):
         pu = users[uid]
         qi = items_local[uid][item_id]
 
-        hit, hit_rate_time = evaluate_hit(items_global, items_local, uid, pu, seen_online, item_id)
+        hit, ndcg, evaluation_time = evaluate_hit(
+            items_global, items_local, uid, pu, seen_online, item_id
+        )
         if hit:
             hits += 1
+        ndcg_sum += ndcg
         total_predictions += 1
-        total_hit_rate_time += hit_rate_time
+        total_evaluation_time += evaluation_time
 
         err = 1.0 - np.dot(pu, qi)
 
@@ -180,10 +191,11 @@ def test_incremental(items_global, test_data):
     logger.info(f'[INCREMENTAL] Finished | Time={time.perf_counter() - inc_start:.2f}s')
     if total_predictions > 0:
         logger.info(f'HR@{k}: {hits / total_predictions:.4f}')
-        logger.info(f'Hit Rate Total Time: {total_hit_rate_time:.4f}s')
+        logger.info(f'NDCG@{k}: {ndcg_sum / total_predictions:.4f}')
+        logger.info(f'Evaluation Total Time: {total_evaluation_time:.4f}s')
         logger.info(
-            f'Hit Rate Avg Time: '
-            f'{total_hit_rate_time / total_predictions:.6f}s'
+            f'Evaluation Avg Time: '
+            f'{total_evaluation_time / total_predictions:.6f}s'
         )
     return users, items_global, items_local
 
