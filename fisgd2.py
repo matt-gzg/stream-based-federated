@@ -14,6 +14,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+DP_CLIP_NORM = 1.0
+DP_NOISE_SCALE = 0.1
+
 # Initialize the global model with random values for users and items.
 def init_global_model(data):
     users = {}
@@ -53,38 +56,66 @@ def train_batch(temp_users, items_global, train_data, epochs=b_iter):
     logger.info(f'[TRAIN-SERVER] Finished | Time={time.perf_counter() - train_start:.2f}s')
     return items_global # Keep the items
 
-# FedAvg for the global model
-def aggregate_fedavg(items_global, items_local, interact_count, updated_items, item_users_updated, item_users_all):
+def privatize_delta(delta, clip_norm=DP_CLIP_NORM, noise_scale=DP_NOISE_SCALE):
+    """Clip and perturb one client update before it leaves the client."""
+    norm = np.linalg.norm(delta)
+    if norm > clip_norm:
+        delta = delta * (clip_norm / norm)
+    return delta + np.random.normal(0.0, noise_scale, size=delta.shape)
+
+
+def collect_client_deltas(items_local, items_base, updated_items, item_users_updated, interact_count):
+    client_deltas = []
+    for item_id in updated_items:
+        for uid in item_users_updated[item_id]:
+            delta = items_local[uid][item_id] - items_base[uid][item_id]
+            client_deltas.append(
+                {
+                    "item_id": item_id,
+                    "delta": privatize_delta(delta),
+                    "weight": interact_count[uid],
+                }
+            )
+    return client_deltas
+
+
+# Aggregate client deltas into the global model.
+def aggregate_deltas(
+    items_global,
+    items_local,
+    items_base,
+    client_deltas,
+    updated_items,
+):
     for item_id in updated_items:
         total_interacs = 0
-        weighted_sum = np.zeros(hidden_dim)
+        weighted_delta = np.zeros(hidden_dim)
 
-        for uid in item_users_updated[item_id]:
-            n = interact_count[uid]
-            weighted_sum += (n * items_local[uid][item_id])
+        for update in client_deltas:
+            if update["item_id"] != item_id:
+                continue
+            n = update["weight"]
+            delta = update["delta"]
+            weighted_delta += n * delta
             total_interacs += n
 
         if total_interacs > 0:
-            items_global[item_id] = weighted_sum / total_interacs
+            items_global[item_id] += weighted_delta / total_interacs
 
-    # Synchronize the complete global model with every existing client.
+    # Apply the server model to clients that submitted each updated item.
     for uid in items_local:
-        items_local[uid] = {
-            item_id: item_vector.copy()
-            for item_id, item_vector in items_global.items()
-        }
+        for item_id in updated_items:
+            if item_id in items_local[uid]:
+                items_local[uid][item_id] = items_global[item_id].copy()
+                items_base[uid][item_id] = items_global[item_id].copy()
 
-    return items_global, items_local
+    return items_global, items_local, items_base
 
-# Evaluate the hit rate and NDCG
-def evaluate_hit(items_global, items_local, user_id, user_vector, seen_online, item_id):
+# Evaluate the hit rate and NDCG on the client using received candidates.
+def evaluate_hit(candidate_items, user_id, user_vector, seen_online, item_id):
     eval_start = time.perf_counter()
-    item_ids = list(items_global.keys())
-    item_vectors = [
-        items_local[user_id][iid] if iid in items_local[user_id]
-        else items_global[iid]
-        for iid in item_ids
-    ]
+    item_ids = list(candidate_items.keys())
+    item_vectors = [candidate_items[iid] for iid in item_ids]
     scores = np.dot(np.stack(item_vectors), user_vector)
 
     seen = seen_online.get(user_id, set())
@@ -110,21 +141,21 @@ def evaluate_hit(items_global, items_local, user_id, user_vector, seen_online, i
 
 
 # Federated incremental training
-def test_incremental(items_global, test_data):
+def test_incremental(items_global, event_stream):
     users = {}
     items_local = {}
+    items_base = {}
     seen_online = {}
     interact_count = {}
     updated_items = set()
     item_users_updated = {}
     item_users_all = {}
-
-    n = len(test_data)
+    n = len(event_stream)
     aggregation_count = min(n, aggregations)
     agg_count = 0
     next_aggregation = ((n + aggregation_count - 1) // aggregation_count if aggregation_count > 0 else None)
 
-    # Create a copy of the global model to be used for local updates, ensuring that the global model remains unchanged until the next agg step
+    # Keep a snapshot for initializing newly observed local item states.
     items_global_copy = {iid: v.copy() for iid, v in items_global.items()}
 
     logger.info(f'[INCREMENTAL] starting | samples={n} | aggregations={aggregations}')
@@ -134,24 +165,36 @@ def test_incremental(items_global, test_data):
     total_predictions = 0
     total_evaluation_time = 0.0
 
-    for obs_count, (uid, item_id) in enumerate(test_data, start=1):
+    for obs_count, (uid, item_id) in enumerate(event_stream, start=1):
         if uid not in users:
             users[uid] = np.random.normal(0, 0.1, hidden_dim)
-            items_local[uid] = {iid: v.copy() for iid, v in items_global_copy.items()}
+            items_local[uid] = {}
+            items_base[uid] = {}
 
         # New item
         if item_id not in items_global:
             # Initialize the new item in the global model first (the item cannot exist in the local model if it doesn't exist in the global model)
             items_global[item_id] = np.random.normal(0, 0.1, hidden_dim)
             items_global_copy[item_id] = items_global[item_id].copy()
+        # A client stores an item locally only after interacting with it.
         if item_id not in items_local[uid]:
-            items_local[uid][item_id] = items_global_copy[item_id].copy()
+            base_item = items_global_copy[item_id].copy()
+            items_base[uid][item_id] = base_item
+            items_local[uid][item_id] = base_item.copy()
 
         pu = users[uid]
         qi = items_local[uid][item_id]
 
+        # The server sends the complete catalog; the client performs top-k locally.
+        received_items = {
+            candidate_id: vector.copy()
+            for candidate_id, vector in items_global.items()
+        }
+        received_items.update(
+            {local_id: vector.copy() for local_id, vector in items_local[uid].items()}
+        )
         hit, ndcg, evaluation_time = evaluate_hit(
-            items_global, items_local, uid, pu, seen_online, item_id
+            received_items, uid, pu, seen_online, item_id
         )
         if hit:
             hits += 1
@@ -175,8 +218,21 @@ def test_incremental(items_global, test_data):
         if next_aggregation is not None and obs_count >= next_aggregation:
             agg_count += 1
             agg_start = time.perf_counter()
-            aggregate_fedavg(items_global, items_local, interact_count, updated_items,
-                             item_users_updated, item_users_all)
+            client_deltas = collect_client_deltas(
+                items_local,
+                items_base,
+                updated_items,
+                item_users_updated,
+                interact_count,
+            )
+            # The server sees only anonymous, clipped and noisy item updates.
+            items_global, items_local, items_base = aggregate_deltas(
+                items_global,
+                items_local,
+                items_base,
+                client_deltas,
+                updated_items,
+            )
 
             # Update the snapshot used to initialize clients in the next interval
             items_global_copy = {iid: vector.copy() for iid, vector in items_global.items()}
@@ -198,7 +254,6 @@ def test_incremental(items_global, test_data):
             f'{total_evaluation_time / total_predictions:.6f}s'
         )
     return users, items_global, items_local
-
 
 def main():
     np.random.seed(42)
