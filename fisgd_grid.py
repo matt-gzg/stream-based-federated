@@ -85,10 +85,7 @@ def load_results():
     for row in rows:
         row.setdefault('status', 'ok')
         row.setdefault('error', '')
-        row.setdefault(
-            'config_id',
-            configuration_id(normalized_parameters(row)),
-        )
+        row['config_id'] = configuration_id(normalized_parameters(row))
     return rows
 
 
@@ -137,8 +134,8 @@ def validate_parameters(parameters):
         raise ValueError('b_iter must be at least 1')
     if parameters['aggregations'] < 1:
         raise ValueError('aggregations must be at least 1')
-    if parameters['k'] < 1:
-        raise ValueError('k must be at least 1')
+    if K < 1:
+        raise ValueError('K must be at least 1')
     if parameters['lr'] <= 0:
         raise ValueError('lr must be greater than 0')
     if parameters['reg_u'] < 0 or parameters['reg_v'] < 0:
