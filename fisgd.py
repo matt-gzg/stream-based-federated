@@ -1,8 +1,22 @@
 import time
 import numpy as np
 import logging
-from params import *
-from load_cache import train_data, test_data
+import matplotlib.pyplot as plt
+from params import (
+    aggregations,
+    iter,
+    b_iter,
+    hidden_dim,
+    k,
+    lr,
+    win,
+    reg_u,
+    reg_v,
+    test_ratio,
+    train_ratio,
+    validation_ratio,
+)
+from load_cache import train_data, validation_data, test_data
 from logs_paths import output_path
 
 logging.basicConfig(
@@ -28,6 +42,22 @@ def init_global_model(data):
             items_global[item_id] = np.random.normal(0, 0.1, hidden_dim)
     return users, items_global
 
+
+def apply_gradient_updates(user_vector, item_vector):
+    for _ in range(iter):
+        error = 1.0 - np.dot(user_vector, item_vector)
+        new_user_vector = user_vector + lr * (
+            error * item_vector - reg_u * user_vector
+        )
+        new_item_vector = item_vector + lr * (
+            error * new_user_vector - reg_v * item_vector
+        )
+        user_vector = new_user_vector
+        item_vector = new_item_vector
+
+    return user_vector, item_vector
+
+
 # Train the global model in batch
 def train_batch(temp_users, items_global, train_data, epochs=b_iter):
     data = list(train_data)
@@ -44,10 +74,7 @@ def train_batch(temp_users, items_global, train_data, epochs=b_iter):
             pu = temp_users[uid]
             qi = items_global[item_id]
 
-            err = 1.0 - np.dot(pu, qi)
-
-            new_pu = pu + lr * (err * qi - reg_u * pu)
-            new_qi = qi + lr * (err * new_pu - reg_v * qi)
+            new_pu, new_qi = apply_gradient_updates(pu, qi)
             temp_users[uid] = new_pu
             items_global[item_id] = new_qi
 
@@ -56,6 +83,7 @@ def train_batch(temp_users, items_global, train_data, epochs=b_iter):
     logger.info(f'[TRAIN-SERVER] Finished | Time={time.perf_counter() - train_start:.2f}s')
     return items_global # Keep the items
 
+# Sem uso ainda
 def privatize_delta(delta, clip_norm=DP_CLIP_NORM, noise_scale=DP_NOISE_SCALE):
     """Clip and perturb one client update before it leaves the client."""
     norm = np.linalg.norm(delta)
@@ -72,7 +100,7 @@ def collect_client_deltas(items_local, items_base, updated_items, item_users_upd
             client_deltas.append(
                 {
                     "item_id": item_id,
-                    "delta": privatize_delta(delta),
+                    "delta": delta,
                     "weight": interact_count[uid],
                 }
             )
@@ -140,16 +168,58 @@ def evaluate_hit(candidate_items, user_id, user_vector, seen_online, item_id):
     return hit, ndcg, time.perf_counter() - eval_start
 
 
+def moving_average(values, window):
+    values_array = np.asarray(values, dtype=float)
+    cumulative = np.cumsum(values_array)
+    cumulative[window:] -= cumulative[:-window]
+    counts = np.minimum(np.arange(1, len(values) + 1), window)
+    return (cumulative / counts).tolist()
+
+
+def plot_metrics(hit_history, ndcg_history, window):
+    if not hit_history:
+        logger.info('[METRICS] no test observations; skipping plot')
+        return None
+
+    x_values = np.arange(1, len(hit_history) + 1)
+    hit_average = moving_average(hit_history, window)
+    ndcg_average = moving_average(ndcg_history, window)
+
+    figure, axis = plt.subplots(figsize=(10, 5))
+    axis.plot(x_values, hit_average, label=f'Hit Rate@{k}', linewidth=2)
+    axis.plot(x_values, ndcg_average, label=f'NDCG@{k}', linewidth=2)
+    axis.set_title(f'Moving average of test metrics (window={window})')
+    axis.set_xlabel('Test interaction')
+    axis.set_ylabel('Metric value')
+    axis.set_ylim(0, 1)
+    axis.grid(alpha=0.3)
+    axis.legend()
+    figure.tight_layout()
+
+    plot_path = output_path('fisgd', 'fisgd_metrics.png')
+    figure.savefig(plot_path, dpi=150)
+    plt.close(figure)
+    logger.info(f'[METRICS] plot saved to {plot_path}')
+    return plot_path
+
+
 # Federated incremental training
-def test_incremental(items_global, event_stream):
-    users = {}
-    items_local = {}
-    items_base = {}
-    seen_online = {}
+def incremental_phase(items_global, event_stream, phase, state=None, evaluate=False):
+    if state is None:
+        state = {
+            'users': {},
+            'items_local': {},
+            'items_base': {},
+            'seen_online': {},
+        }
+
+    users = state['users']
+    items_local = state['items_local']
+    items_base = state['items_base']
+    seen_online = state['seen_online']
     interact_count = {}
     updated_items = set()
     item_users_updated = {}
-    item_users_all = {}
     n = len(event_stream)
     aggregation_count = min(n, aggregations)
     agg_count = 0
@@ -158,12 +228,17 @@ def test_incremental(items_global, event_stream):
     # Keep a snapshot for initializing newly observed local item states.
     items_global_copy = {iid: v.copy() for iid, v in items_global.items()}
 
-    logger.info(f'[INCREMENTAL] starting | samples={n} | aggregations={aggregations}')
+    logger.info(
+        f'[{phase}] starting | samples={n} | aggregations={aggregations} '
+        f'| evaluate={evaluate}'
+    )
     inc_start = time.perf_counter()
     hits = 0
     ndcg_sum = 0.0
     total_predictions = 0
     total_evaluation_time = 0.0
+    hit_history = []
+    ndcg_history = []
 
     for obs_count, (uid, item_id) in enumerate(event_stream, start=1):
         if uid not in users:
@@ -193,19 +268,19 @@ def test_incremental(items_global, event_stream):
         received_items.update(
             {local_id: vector.copy() for local_id, vector in items_local[uid].items()}
         )
-        hit, ndcg, evaluation_time = evaluate_hit(
-            received_items, uid, pu, seen_online, item_id
-        )
-        if hit:
-            hits += 1
-        ndcg_sum += ndcg
-        total_predictions += 1
-        total_evaluation_time += evaluation_time
+        if evaluate:
+            hit, ndcg, evaluation_time = evaluate_hit(
+                received_items, uid, pu, seen_online, item_id
+            )
+            if hit:
+                hits += 1
+            ndcg_sum += ndcg
+            hit_history.append(int(hit))
+            ndcg_history.append(ndcg)
+            total_predictions += 1
+            total_evaluation_time += evaluation_time
 
-        err = 1.0 - np.dot(pu, qi)
-
-        new_pu = pu + lr * (err * qi - reg_u * pu)
-        new_qi = qi + lr * (err * new_pu - reg_v * qi)
+        new_pu, new_qi = apply_gradient_updates(pu, qi)
         users[uid] = new_pu
         items_local[uid][item_id] = new_qi
         seen_online.setdefault(uid, set()).add(item_id)
@@ -213,7 +288,6 @@ def test_incremental(items_global, event_stream):
         updated_items.add(item_id)
         interact_count[uid] = interact_count.get(uid, 0) + 1
         item_users_updated.setdefault(item_id, set()).add(uid)
-        item_users_all.setdefault(item_id, set()).add(uid)
 
         if next_aggregation is not None and obs_count >= next_aggregation:
             agg_count += 1
@@ -244,8 +318,8 @@ def test_incremental(items_global, event_stream):
             if agg_count < aggregation_count:
                 next_aggregation = (((agg_count + 1) * n + aggregation_count - 1) // aggregation_count)
 
-    logger.info(f'[INCREMENTAL] Finished | Time={time.perf_counter() - inc_start:.2f}s')
-    if total_predictions > 0:
+    logger.info(f'[{phase}] Finished | Time={time.perf_counter() - inc_start:.2f}s')
+    if evaluate and total_predictions > 0:
         logger.info(f'HR@{k}: {hits / total_predictions:.4f}')
         logger.info(f'NDCG@{k}: {ndcg_sum / total_predictions:.4f}')
         logger.info(f'Evaluation Total Time: {total_evaluation_time:.4f}s')
@@ -253,7 +327,11 @@ def test_incremental(items_global, event_stream):
             f'Evaluation Avg Time: '
             f'{total_evaluation_time / total_predictions:.6f}s'
         )
-    return users, items_global, items_local
+    metrics = {
+        'hit_history': hit_history,
+        'ndcg_history': ndcg_history,
+    }
+    return users, items_global, items_local, state, metrics
 
 def main():
     np.random.seed(42)
@@ -263,8 +341,27 @@ def main():
     users_init, items_global = init_global_model(train_data)
     items_global = train_batch(users_init, items_global, train_data, epochs=b_iter)
 
-    # 2. Incremental training
-    users, items_global, _ = test_incremental(items_global, test_data)
+    # 2. Incremental validation without metrics
+    users, items_global, _, state, _ = incremental_phase(
+        items_global,
+        validation_data,
+        phase='VALIDATION',
+        evaluate=False,
+    )
+
+    # 3. Incremental test with metrics, continuing from validation
+    users, items_global, _, _, test_metrics = incremental_phase(
+        items_global,
+        test_data,
+        phase='TEST',
+        state=state,
+        evaluate=True,
+    )
+    plot_metrics(
+        test_metrics['hit_history'],
+        test_metrics['ndcg_history'],
+        win,
+    )
 
     logger.info(f'Total Time: {time.perf_counter() - time_dataset:.4f} seconds')
     logger.info(f'Total Users (incr): {len(users)} | Total Items (server): {len(items_global)}')
@@ -275,13 +372,15 @@ def main():
 if __name__ == '__main__':
     logger.info(
         f'\n'
-        f'hidden_dim: {hidden_dim} | reg_u: {reg_u} | reg_v: {reg_v} | lr: {lr} | b_iter: {b_iter}\n'
-        f'Train size: {len(train_data)}'
+        f'hidden_dim: {hidden_dim} | reg_u: {reg_u} | reg_v: {reg_v} | '
+        f'lr: {lr} | iter: {iter} | b_iter: {b_iter} | '
+        f'win: {win}\n'
+        f'Dataset ratios: train={train_ratio:.2%} | '
+        f'validation={validation_ratio:.2%} | test={test_ratio:.2%}\n'
+        f'Dataset size: {len(train_data) + len(validation_data) + len(test_data)} | '
+        f'Train size: {len(train_data)} | '
+        f'Validation size: {len(validation_data)} | '
+        f'Test size: {len(test_data)}'
     )
 
     main()
-
-"""
-Pontos de questão:
-- Fazer um dichai_full e copiar todos os itens do servidor mesmo ou guardar apenas os itens que o cliente interagiu e usar o fallback para os outros (meio que estamos fazendo o meio termo disso, mas também faz um pouco de sentido, já que satisfaz o fluxo do cliente receber o modelo no estado atual quando entra no sistema e após a agregação também)
-"""
