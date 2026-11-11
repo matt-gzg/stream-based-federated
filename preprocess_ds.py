@@ -73,14 +73,22 @@ del df
 print('Splitting dataset')
 n = len(stream_data)
 
-temp_train_size = int(n * train_ratio)
-val_size = int(temp_train_size * validation_ratio)
-train_size = temp_train_size - val_size
+if any(ratio < 0 for ratio in (train_ratio, validation_ratio, test_ratio)):
+    raise ValueError('Dataset ratios must be non-negative')
+if train_ratio + validation_ratio + test_ratio > 1:
+    raise ValueError('Dataset ratios must sum to at most 1')
+
+train_size = int(n * train_ratio)
+validation_size = int(n * validation_ratio)
 test_size = int(n * test_ratio)
 
-train_data = stream_data[:train_size]
-validation_data = stream_data[train_size:temp_train_size]
-test_data = stream_data[temp_train_size:temp_train_size + test_size]
+train_end = train_size
+validation_end = train_end + validation_size
+test_end = validation_end + test_size
+
+train_data = stream_data[:train_end]
+validation_data = stream_data[train_end:validation_end]
+test_data = stream_data[validation_end:test_end]
 
 print(f'Train: {len(train_data)} | Validation: {len(validation_data)} | Test: {len(test_data)}')
 

@@ -2,7 +2,7 @@ import os
 import pickle
 import time
 
-from params import dataset, validation_ratio
+from params import dataset
 
 start = time.perf_counter()
 
@@ -20,7 +20,7 @@ with open(cache_path, 'rb') as f:
 
 train_data = cached_data['train_data']
 validation_data = cached_data['validation_data']
-test_data = cached_data['test_data'] if validation_ratio == 0.0 else validation_data
+test_data = cached_data['test_data']
 
 user_id_list = cached_data['user_id_list']
 item_id_list = cached_data['item_id_list']
