@@ -14,7 +14,7 @@ dataset = 'datasets/ml-test'
 aggregations = 10
 
 k = 20  #para precision e ndcg
-win = 5
+win = 5000
 
 train_ratio = 0.1
 validation_ratio = 0.1

@@ -161,17 +161,10 @@ def run_configuration(parameters):
         epochs=parameters['b_iter'],
     )
 
-    _, items_global, _, state, _ = fisgd.incremental_phase(
+    _, items_global, _, _, metrics = fisgd.incremental_phase(
         items_global,
         fisgd.validation_data,
         phase='VALIDATION',
-        evaluate=False,
-    )
-    _, items_global, _, _, metrics = fisgd.incremental_phase(
-        items_global,
-        fisgd.test_data,
-        phase='TEST',
-        state=state,
         evaluate=True,
     )
 
