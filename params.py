@@ -9,7 +9,7 @@ lr = 0.03
 iter = 1
 b_iter = 1
 
-dataset = 'datasets/ml-test'
+dataset = 'datasets/ml-32m'
 
 aggregations = 10
 

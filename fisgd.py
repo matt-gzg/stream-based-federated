@@ -204,7 +204,14 @@ def plot_metrics(hit_history, ndcg_history, window):
 
 
 # Federated incremental training
-def incremental_phase(items_global, event_stream, phase, state=None, evaluate=False):
+def incremental_phase(
+    items_global,
+    event_stream,
+    phase,
+    state=None,
+    evaluate=False,
+    collect_history=True,
+):
     if state is None:
         state = {
             'users': {},
@@ -275,8 +282,9 @@ def incremental_phase(items_global, event_stream, phase, state=None, evaluate=Fa
             if hit:
                 hits += 1
             ndcg_sum += ndcg
-            hit_history.append(int(hit))
-            ndcg_history.append(ndcg)
+            if collect_history:
+                hit_history.append(int(hit))
+                ndcg_history.append(ndcg)
             total_predictions += 1
             total_evaluation_time += evaluation_time
 
@@ -330,6 +338,9 @@ def incremental_phase(items_global, event_stream, phase, state=None, evaluate=Fa
     metrics = {
         'hit_history': hit_history,
         'ndcg_history': ndcg_history,
+        'hits': hits,
+        'ndcg_sum': ndcg_sum,
+        'total_predictions': total_predictions,
     }
     return users, items_global, items_local, state, metrics
 

@@ -26,11 +26,11 @@ if not logger.handlers:
 
 
 PARAM_GRID = {
-    'hidden_dim': [5, 10, 15],
-    'reg_u': [0.01, 0.1],
-    'reg_v': [0.01, 0.1],
-    'lr': [0.03, 0.1],
-    'iter': [1, 5],
+    'hidden_dim': [70, 100, 130, 160],
+    'reg_u': [0.4, 0.425, 0.45],
+    'reg_v': [0.4, 0.425, 0.45],
+    'lr': [0.1, 0.125, 0.15],
+    'iter': [8, 9, 10],
     'b_iter': [1, 5],
     'aggregations': [10, 2],
 }
@@ -166,13 +166,12 @@ def run_configuration(parameters):
         fisgd.validation_data,
         phase='VALIDATION',
         evaluate=True,
+        collect_history=False,
     )
 
-    hits = metrics['hit_history']
-    ndcgs = metrics['ndcg_history']
-    total_predictions = len(hits)
-    hit_rate = sum(hits) / total_predictions if total_predictions else 0.0
-    ndcg = sum(ndcgs) / total_predictions if total_predictions else 0.0
+    total_predictions = metrics['total_predictions']
+    hit_rate = metrics['hits'] / total_predictions if total_predictions else 0.0
+    ndcg = metrics['ndcg_sum'] / total_predictions if total_predictions else 0.0
 
     return {
         **parameters,
