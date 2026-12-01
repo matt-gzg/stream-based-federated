@@ -1,3 +1,4 @@
+import os
 import time
 import numpy as np
 import logging
@@ -15,21 +16,40 @@ from params import (
     test_ratio,
     train_ratio,
     validation_ratio,
+    progress_interval,
 )
 from load_cache import train_data, validation_data, test_data
 from logs_paths import output_path
 
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s | %(levelname)s | %(message)s',
+    format='%(asctime)s | %(process)d | %(levelname)s | %(message)s',
     handlers=[
-        logging.FileHandler(output_path('fisgd', 'fisgd.log'), mode='w'),
+        logging.FileHandler(
+            output_path('fisgd', 'fisgd.log'),
+            mode=os.environ.get('FISGD_LOG_MODE', 'w'),
+        ),
     ]
 )
 logger = logging.getLogger(__name__)
 
 DP_CLIP_NORM = 1.0
 DP_NOISE_SCALE = 0.1
+# Upper bound used only to keep diverging updates finite. Stable configurations
+# stay far below it, so it does not change their trajectory.
+MAX_VECTOR_NORM = 10.0
+
+
+def safe_vector(vector, max_norm=MAX_VECTOR_NORM):
+    """Return a finite, norm-bounded version of `vector` (None if invalid)."""
+    vector = np.asarray(vector, dtype=float)
+    if not np.all(np.isfinite(vector)):
+        return None
+    norm = np.linalg.norm(vector)
+    if norm > max_norm:
+        return vector * (max_norm / norm)
+    return vector
+
 
 # Initialize the global model with random values for users and items.
 def init_global_model(data):
@@ -46,12 +66,23 @@ def init_global_model(data):
 def apply_gradient_updates(user_vector, item_vector):
     for _ in range(iter):
         error = 1.0 - np.dot(user_vector, item_vector)
+        if not np.isfinite(error):
+            break
+
         new_user_vector = user_vector + lr * (
             error * item_vector - reg_u * user_vector
         )
         new_item_vector = item_vector + lr * (
             error * new_user_vector - reg_v * item_vector
         )
+
+        # Keep the model finite: if an update overflows, keep the last good
+        # vectors instead of propagating inf/NaN through the whole run.
+        new_user_vector = safe_vector(new_user_vector)
+        new_item_vector = safe_vector(new_item_vector)
+        if new_user_vector is None or new_item_vector is None:
+            break
+
         user_vector = new_user_vector
         item_vector = new_item_vector
 
@@ -85,7 +116,6 @@ def train_batch(temp_users, items_global, train_data, epochs=b_iter):
 
 # Sem uso ainda
 def privatize_delta(delta, clip_norm=DP_CLIP_NORM, noise_scale=DP_NOISE_SCALE):
-    """Clip and perturb one client update before it leaves the client."""
     norm = np.linalg.norm(delta)
     if norm > clip_norm:
         delta = delta * (clip_norm / norm)
@@ -99,6 +129,7 @@ def collect_client_deltas(items_local, items_base, updated_items, item_users_upd
             delta = items_local[uid][item_id] - items_base[uid][item_id]
             client_deltas.append(
                 {
+                    "uid": uid,
                     "item_id": item_id,
                     "delta": delta,
                     "weight": interact_count[uid],
@@ -122,20 +153,31 @@ def aggregate_deltas(
         for update in client_deltas:
             if update["item_id"] != item_id:
                 continue
-            n = update["weight"]
             delta = update["delta"]
+            if not np.all(np.isfinite(delta)):
+                continue
+            n = update["weight"]
             weighted_delta += n * delta
             total_interacs += n
 
         if total_interacs > 0:
-            items_global[item_id] += weighted_delta / total_interacs
+            new_global = safe_vector(
+                items_global[item_id] + weighted_delta / total_interacs
+            )
+            if new_global is not None:
+                items_global[item_id] = new_global
 
-    # Apply the server model to clients that submitted each updated item.
-    for uid in items_local:
-        for item_id in updated_items:
-            if item_id in items_local[uid]:
-                items_local[uid][item_id] = items_global[item_id].copy()
-                items_base[uid][item_id] = items_global[item_id].copy()
+    # Rebase each client delta on its own current copy. Local copies are kept
+    # (not overwritten by the global model) so per-user personalization is not
+    # destroyed at every aggregation; the next interval only reports new work.
+    for update in client_deltas:
+        uid = update["uid"]
+        item_id = update["item_id"]
+        local_vector = safe_vector(items_local[uid][item_id])
+        if local_vector is None:
+            local_vector = items_global[item_id].copy()
+            items_local[uid][item_id] = local_vector
+        items_base[uid][item_id] = local_vector.copy()
 
     return items_global, items_local, items_base
 
@@ -169,11 +211,21 @@ def evaluate_hit(candidate_items, user_id, user_vector, seen_online, item_id):
 
 
 def moving_average(values, window):
+    if window <= 0:
+        raise ValueError('window must be greater than zero')
+
     values_array = np.asarray(values, dtype=float)
-    cumulative = np.cumsum(values_array)
-    cumulative[window:] -= cumulative[:-window]
-    counts = np.minimum(np.arange(1, len(values) + 1), window)
-    return (cumulative / counts).tolist()
+    if values_array.size == 0:
+        return []
+
+    cumulative = np.concatenate(([0.0], np.cumsum(values_array)))
+    averages = []
+    for end in range(1, len(values_array) + 1):
+        start = max(0, end - window)
+        averages.append(
+            (cumulative[end] - cumulative[start]) / (end - start)
+        )
+    return averages
 
 
 def plot_metrics(hit_history, ndcg_history, window):
@@ -211,6 +263,7 @@ def incremental_phase(
     state=None,
     evaluate=False,
     collect_history=True,
+    seen_history=None,
 ):
     if state is None:
         state = {
@@ -219,6 +272,12 @@ def incremental_phase(
             'items_base': {},
             'seen_online': {},
         }
+
+    # Items observed before this stream (e.g. batch training data) must not be
+    # recommended again, otherwise the metric rewards already-seen items.
+    if seen_history is not None:
+        for uid, item_id in seen_history:
+            state['seen_online'].setdefault(uid, set()).add(item_id)
 
     users = state['users']
     items_local = state['items_local']
@@ -287,6 +346,12 @@ def incremental_phase(
                 ndcg_history.append(ndcg)
             total_predictions += 1
             total_evaluation_time += evaluation_time
+            if progress_interval > 0 and total_predictions % progress_interval == 0:
+                logger.info(
+                    f'[{phase}-METRIC] line={total_predictions}/{n} '
+                    f'mean_hit_rate={hits / total_predictions:.6f} '
+                    f'mean_ndcg={ndcg_sum / total_predictions:.6f}'
+                )
 
         new_pu, new_qi = apply_gradient_updates(pu, qi)
         users[uid] = new_pu
@@ -328,6 +393,12 @@ def incremental_phase(
 
     logger.info(f'[{phase}] Finished | Time={time.perf_counter() - inc_start:.2f}s')
     if evaluate and total_predictions > 0:
+        if progress_interval > 0 and total_predictions % progress_interval != 0:
+            logger.info(
+                f'[{phase}-METRIC] line={total_predictions}/{n} '
+                f'mean_hit_rate={hits / total_predictions:.6f} '
+                f'mean_ndcg={ndcg_sum / total_predictions:.6f}'
+            )
         logger.info(f'HR@{k}: {hits / total_predictions:.4f}')
         logger.info(f'NDCG@{k}: {ndcg_sum / total_predictions:.4f}')
         logger.info(f'Evaluation Total Time: {total_evaluation_time:.4f}s')
@@ -352,25 +423,18 @@ def main():
     users_init, items_global = init_global_model(train_data)
     items_global = train_batch(users_init, items_global, train_data, epochs=b_iter)
 
-    # 2. Incremental validation without metrics
-    users, items_global, _, state, _ = incremental_phase(
+    # 2. Incremental validation with metrics
+    users, items_global, _, _, metrics = incremental_phase(
         items_global,
         validation_data,
         phase='VALIDATION',
-        evaluate=False,
-    )
-
-    # 3. Incremental test with metrics, continuing from validation
-    users, items_global, _, _, test_metrics = incremental_phase(
-        items_global,
-        test_data,
-        phase='TEST',
-        state=state,
         evaluate=True,
+        collect_history=True,
+        seen_history=train_data,
     )
     plot_metrics(
-        test_metrics['hit_history'],
-        test_metrics['ndcg_history'],
+        metrics['hit_history'],
+        metrics['ndcg_history'],
         win,
     )
 

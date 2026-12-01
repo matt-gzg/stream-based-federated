@@ -1,0 +1,224 @@
+\subsection{Privacidade diferencial}
+\label{sec:dp}
+
+Privacidade diferencial (\textit{differential privacy}, DP) é uma propriedade aplicada ao mecanismo que publica um resultado, e não a um conjunto de dados isoladamente. A ideia é impedir que a saída publicada revele em excesso se uma determinada informação participou do cálculo.
+
+Para compreender essa definição, considere que o mesmo mecanismo é executado sobre dois conjuntos de dados semelhantes. Eles são chamados de conjuntos vizinhos porque diferem em uma unidade definida previamente: uma interação, o histórico completo de um usuário ou todas as interações associadas a um item.
+
+Um mecanismo aleatório $M$ satisfaz $(\varepsilon, \delta)$-DP quando, para quaisquer conjuntos vizinhos $D$ e $D'$ e qualquer conjunto possível de resultados $S$,
+
+\begin{equation}
+\Pr[M(D) \in S]
+\leq
+e^{\varepsilon}\Pr[M(D') \in S] + \delta.
+\label{eq:dp-didatica}
+\end{equation}
+
+A desigualdade compara as distribuições dos resultados obtidos com e sem a unidade protegida. Em termos intuitivos, quanto menor for $\varepsilon$, mais parecidos devem ser esses resultados. Portanto, deve ser difícil inferir a participação da unidade protegida a partir da saída do mecanismo.
+
+O parâmetro $\delta$ permite uma pequena probabilidade de exceção à condição controlada por $\varepsilon$. Quando $\delta = 0$, todas as possíveis saídas são cobertas pela garantia, o que caracteriza privacidade diferencial pura. Quando $\delta > 0$, trata-se de privacidade diferencial aproximada \cite{dwork2014}.
+
+\paragraph{O que é considerado uma unidade protegida?}
+
+A proteção oferecida pela DP depende da relação de vizinhança escolhida.
+
+\begin{itemize}
+    \item No nível de registro, $D$ e $D'$ diferem por uma única interação.
+    \item No nível de usuário, diferem pelo conjunto completo de interações de uma pessoa.
+    \item No nível de item, diferem pelas interações relacionadas a um único item.
+\end{itemize}
+
+Em sistemas de recomendação, uma interação também pode refletir preferência pessoal ou comportamento sensível. Para proteger o histórico de uma pessoa como um todo, a unidade natural é o usuário. Essa escolha oferece uma garantia mais ampla, mas também mais restritiva, do que a proteção no nível de uma única interação \cite{friedman2015}.
+
+\subsubsection{Sensibilidade: quanto uma contribuição pode alterar o resultado}
+
+Depois de definir a unidade protegida, é necessário medir o efeito que essa unidade pode produzir na consulta. Essa medida é chamada de sensibilidade.
+
+A sensibilidade L2 de uma função $f$ é definida por
+
+\begin{equation}
+\Delta_2 f
+=
+\max_{D \sim D'}
+\left\|f(D)-f(D')\right\|_2.
+\label{eq:sens-didatica}
+\end{equation}
+
+Ela representa a maior diferença possível entre os resultados calculados para dois conjuntos vizinhos.
+
+Por exemplo, suponha que uma consulta retorne a soma das atualizações enviadas pelos participantes. Se apenas uma contribuição pode estar presente ou ausente, a sensibilidade indica quanto essa contribuição pode variar o vetor soma. Conhecer essa variação máxima permite calibrar o ruído necessário para ocultar a participação da unidade protegida.
+
+\subsubsection{Mecanismo gaussiano}
+
+Uma maneira de limitar a influência de uma contribuição é utilizar o mecanismo gaussiano. Em vez de publicar apenas $f(D)$, o mecanismo publica
+
+\begin{equation}
+M(D)=f(D)+z,
+\qquad
+z\sim N(0,\sigma^2\Delta_2 f^2 I).
+\label{eq:mecanismo-gaussiano}
+\end{equation}
+
+Assim, a saída passa a conter uma perturbação aleatória cuja escala depende da sensibilidade da consulta. Quanto maior for a sensibilidade, maior pode ser o ruído necessário para produzir a mesma garantia.
+
+Em vetores de dimensão $d$, o ruído é aplicado separadamente a cada componente. Uma condição suficiente e conservadora para escolher $\sigma$ é
+
+\begin{equation}
+\sigma
+\geq
+\frac{\sqrt{2\ln(1{,}25/\delta)}}{\varepsilon},
+\qquad
+\varepsilon\leq 1.
+\label{eq:sigma-didatica}
+\end{equation}
+
+Essa expressão mostra que um valor menor de $\varepsilon$ exige maior desvio padrão. Em implementações que realizam várias liberações, é comum utilizar contabilidades mais precisas do que essa fórmula, em vez de aplicá-la repetidamente de maneira conservadora \cite{dwork2014}.
+
+\subsubsection{Clipping}
+
+Em muitos sistemas reais, a magnitude das contribuições individuais pode variar muito. Algumas atualizações podem ser muito maiores que outras, o que tornaria difícil estabelecer uma sensibilidade finita.
+
+Para resolver esse problema, utiliza-se o \textit{clipping}. Cada contribuição $x$ é reduzida quando sua norma ultrapassa um limite $C$:
+
+\begin{equation}
+\text{clip}(x,C)
+=
+x\cdot
+\min\left(1,\frac{C}{\|x\|_2}\right).
+\label{eq:clipping-didatico}
+\end{equation}
+
+Se a contribuição tiver norma menor ou igual a $C$, ela permanece inalterada. Caso contrário, mantém sua direção e passa a ter norma exatamente igual a $C$.
+
+Com todas as contribuições limitadas por $C$, a soma tem sensibilidade limitada por $C$, independentemente da magnitude original das atualizações. Isso permite que o ruído seja calibrado antes da agregação.
+
+A escolha de $C$ envolve um compromisso:
+
+\begin{itemize}
+    \item valores muito pequenos podem descartar contribuições úteis e introduzir viés;
+    \item valores muito grandes preservam mais informação, mas exigem maior ruído para manter o mesmo orçamento de privacidade.
+\end{itemize}
+
+Na prática, o limite pode ser definido a partir do domínio da aplicação ou por uma análise das normas das contribuições. A calibração baseada em dados observados deve ser feita de modo que não introduza uma nova informação sensível no mecanismo \cite{zhang2022}.
+
+\subsubsection{Composição e contabilidade por privacidade diferencial de Rényi}
+
+Em sistemas incrementais e federados, um usuário pode participar de várias atualizações ao longo do tempo. Aplicar ruído em cada etapa não significa que o custo total seja limitado apenas pelo último mecanismo executado. Os efeitos das liberações se acumulam.
+
+A composição sequencial básica soma os parâmetros individuais, mas pode produzir limites muito conservadores quando existem muitas liberações. Uma análise mais precisa pode ser feita por privacidade diferencial de Rényi (RDP).
+
+Para uma ordem $\alpha>1$, o gasto composto da RDP é
+
+\begin{equation}
+\varepsilon_{\text{RDP}}(\alpha)
+=
+\sum_i \varepsilon_i(\alpha).
+\label{eq:rdp-composta}
+\end{equation}
+
+No mecanismo gaussiano, uma única liberação com razão ruído/sensibilidade $\sigma$ contribui com
+
+\begin{equation}
+\varepsilon_i(\alpha)
+=
+\frac{\alpha}{2\sigma^2}.
+\label{eq:rdp-gaussiano}
+\end{equation}
+
+Em seguida, o valor obtido em RDP é convertido para uma garantia $(\varepsilon,\delta)$ por
+
+\begin{equation}
+\varepsilon
+=
+\min_{\alpha>1}
+\left[
+\varepsilon_{\text{RDP}}(\alpha)
++
+\frac{\ln(1/\delta)}{\alpha-1}
+\right].
+\label{eq:rdp-conversao}
+\end{equation}
+
+Essa conversão considera o conjunto das liberações, o nível de ruído e o valor escolhido para $\delta$ \cite{mironov2017,mironov2019}.
+
+Na contabilidade prática, é necessário registrar quantas vezes cada unidade protegida participa das consultas. Mesmo com o mesmo ruído em cada rodada, o orçamento final cresce à medida que aumenta o número de liberações associadas ao usuário.
+
+\subsubsection{Privacidade local e privacidade central}
+
+O ponto em que o ruído é aplicado distingue a privacidade local da privacidade central.
+
+Na privacidade local, cada participante perturba sua própria contribuição antes de enviá-la ao servidor. Nesse caso, o servidor recebe apenas versões perturbadas e não precisa ser considerado confiável para proteger as mensagens individuais.
+
+Na privacidade central, o servidor recebe as contribuições antes da perturbação e aplica o ruído ao resultado agregado. Esse modelo exige confiança no servidor ou agregador, mas permite que uma única perturbação proteja toda a soma ou média.
+
+\begin{table}[ht]
+\centering
+\caption{Comparação entre privacidade local e central.}
+\label{tab:local-central-didatica}
+\begin{tabular}{p{0.22\textwidth}p{0.27\textwidth}p{0.24\textwidth}p{0.18\textwidth}}
+\hline
+\textbf{Modelo} & \textbf{Quem aplica o ruído} & \textbf{Confiança necessária} & \textbf{Resultado perturbado} \\
+\hline
+Local & o cliente & não é necessário confiar no servidor & cada contribuição \\
+\hline
+Central & o agregador & é necessário confiar no agregador & soma ou média agregada \\
+\hline
+\end{tabular}
+\end{table}
+
+Se $k$ contribuições forem perturbadas de forma local e depois somadas, o ruído agregado tende a crescer conforme $\sqrt{k}$. Na privacidade central, o ruído pode ser calibrado diretamente para a sensibilidade do resultado agregado. A vantagem central depende, portanto, do número de contribuições reunidas em uma liberação e da quantidade de ruído necessário em cada modelo.
+
+Além da quantidade de ruído, os dois modelos diferem no agente que tem acesso às mensagens originais e aos padrões de participação. Por isso, privacidade local e central não são apenas duas formas de esconder o mesmo resultado: elas representam diferentes modelos de confiança.
+
+\subsubsection{Pós-processamento e normalização}
+
+Uma propriedade importante da DP é a preservação sob pós-processamento. Se $M$ é privado e $g$ é uma transformação que não consulta os dados originais, a publicação de $g(M(D))$ não enfraquece a garantia já produzida por $M$ \cite{dwork2014}.
+
+Isso significa que operações como ordenação, arredondamento ou aplicação de uma constante conhecida podem ser realizadas sobre uma saída privada sem novo consumo de orçamento.
+
+Considere, por exemplo, que o mecanismo publica uma soma limitada
+
+\begin{equation}
+S(D)=\sum_i\text{clip}(\delta_i,C).
+\label{eq:soma-limitada-didatica}
+\end{equation}
+
+Como a soma recebe contribuições limitadas por $C$, sua sensibilidade é limitada por $C$. Dividir $S(D)$ por uma constante pública $B$ é pós-processamento e a sensibilidade passa a ser $C/B$.
+
+O problema começa quando o divisor é calculado a partir dos dados publicados ou protegidos. Por exemplo, o número de participantes ou a soma de pesos de atividade pode variar conforme o conjunto de dados. Nesse caso, o divisor também contém informação sobre esse conjunto.
+
+Dividir por esse divisor não é um simples pós-processamento, pois a própria operação de normalização depende dos dados protegidos. A calibração baseada em $C/B$ deixa de ser suficiente, mesmo que o numerador já tenha sido perturbado.
+
+Em agregações federadas ponderadas, essa situação pode ocorrer quando os pesos dependem da quantidade de exemplos ou da frequência de participação de cada usuário. Para manter uma garantia formal, o protocolo precisa adotar uma das seguintes soluções:
+
+\begin{enumerate}
+    \item usar pesos e um divisor definidos por uma regra pública e independente dos dados;
+    \item tratar o divisor como uma consulta privada e contabilizar o custo de sua divulgação ou uso.
+\end{enumerate}
+
+A primeira solução simplifica a calibração, mas pode alterar a escala da média quando o número real de contribuições difere do divisor esperado. A segunda permite preservar uma maior adaptação aos dados, mas exige considerar o divisor na composição do orçamento.
+
+\subsubsection{Metadados e alcance da garantia}
+
+Uma garantia de DP protege o resultado produzido pelo mecanismo segundo uma unidade e uma vizinhança previamente definidas. Ela não afirma automaticamente que todas as informações observáveis em torno do processo estejam protegidas.
+
+Por exemplo, se o agregador recebe o identificador de um usuário e o identificador do item que ele atualizou, o servidor pode saber que essa interação ocorreu, independentemente de o vetor enviado ter sido perturbado. Da mesma forma, fontes externas ao mecanismo podem revelar padrões que não são cobertos pela garantia formal.
+
+Técnicas como agregação segura podem complementar a DP. A agregação segura impede que o servidor observe cada contribuição individual e permite que ele receba apenas o resultado agregado. A privacidade diferencial limita o que pode ser inferido a partir desse resultado publicado \cite{bonawitz2017,chen2022}.
+
+As duas técnicas resolvem problemas diferentes:
+
+\begin{itemize}
+    \item a agregação segura protege o conteúdo das mensagens durante a comunicação e a coleta;
+    \item a DP limita a inferência possível a partir da saída agregada.
+\end{itemize}
+
+Portanto, ao afirmar que um sistema é privado, é necessário explicitar pelo menos:
+
+\begin{enumerate}
+    \item qual unidade está protegida;
+    \item qual relação de vizinhança foi usada;
+    \item quais informações o agregador pode observar diretamente;
+    \item quais liberações foram incluídas na contabilidade;
+    \item quais técnicas complementares protegem metadados ou contribuições individuais.
+\end{enumerate}

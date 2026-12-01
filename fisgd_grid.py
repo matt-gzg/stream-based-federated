@@ -7,6 +7,8 @@ import time
 
 import numpy as np
 
+os.environ.setdefault('FISGD_LOG_MODE', 'a')
+
 import fisgd
 from logs_paths import output_path
 
@@ -20,19 +22,18 @@ if not logger.handlers:
         mode='a',
     )
     file_handler.setFormatter(logging.Formatter(
-        '%(asctime)s | %(levelname)s | %(message)s'
+        '%(asctime)s | %(process)d | %(levelname)s | %(message)s'
     ))
     logger.addHandler(file_handler)
 
 
 PARAM_GRID = {
     'hidden_dim': [70, 100, 130, 160],
-    'reg_u': [0.4, 0.425, 0.45],
-    'reg_v': [0.4, 0.425, 0.45],
+    'reg': [0.4, 0.425, 0.45],
     'lr': [0.1, 0.125, 0.15],
-    'iter': [8, 9, 10],
-    'b_iter': [1, 5],
-    'aggregations': [10, 2],
+    'iter': [12, 14, 16],
+    'b_iter': [1, 3],
+    'aggregations': [75, 100, 125],
 }
 
 RANDOM_SEED = 42
@@ -59,7 +60,13 @@ def parameter_combinations():
 
 
 def configuration_id(parameters):
-    return json.dumps(parameters, sort_keys=True, separators=(',', ':'))
+    experiment = {
+        **parameters,
+        'train_ratio': fisgd.train_ratio,
+        'validation_ratio': fisgd.validation_ratio,
+        'test_ratio': fisgd.test_ratio,
+    }
+    return json.dumps(experiment, sort_keys=True, separators=(',', ':'))
 
 
 def normalized_parameters(row):
@@ -83,6 +90,8 @@ def load_results():
         rows = list(csv.DictReader(result_file))
 
     for row in rows:
+        if not all(name in row for name in PARAMETER_NAMES):
+            continue
         row.setdefault('status', 'ok')
         row.setdefault('error', '')
         row['config_id'] = configuration_id(normalized_parameters(row))
@@ -138,15 +147,22 @@ def validate_parameters(parameters):
         raise ValueError('K must be at least 1')
     if parameters['lr'] <= 0:
         raise ValueError('lr must be greater than 0')
-    if parameters['reg_u'] < 0 or parameters['reg_v'] < 0:
-        raise ValueError('regularization values must be non-negative')
+    if parameters['reg'] < 0:
+        raise ValueError('regularization value must be non-negative')
 
 
 def run_configuration(parameters):
     validate_parameters(parameters)
+    logger.info(
+        f'[config] starting seed={RANDOM_SEED} '
+        f'{json.dumps(parameters, sort_keys=True)}'
+    )
 
     for name, value in parameters.items():
-        setattr(fisgd, name, value)
+        if name != 'reg':
+            setattr(fisgd, name, value)
+    fisgd.reg_u = parameters['reg']
+    fisgd.reg_v = parameters['reg']
     fisgd.k = K
 
     np.random.seed(RANDOM_SEED)
@@ -167,11 +183,19 @@ def run_configuration(parameters):
         phase='VALIDATION',
         evaluate=True,
         collect_history=False,
+        seen_history=fisgd.train_data,
     )
 
     total_predictions = metrics['total_predictions']
     hit_rate = metrics['hits'] / total_predictions if total_predictions else 0.0
     ndcg = metrics['ndcg_sum'] / total_predictions if total_predictions else 0.0
+    elapsed = time.perf_counter() - start
+    logger.info(
+        f'[config] finished seed={RANDOM_SEED} '
+        f'{json.dumps(parameters, sort_keys=True)} | '
+        f'HR@{K}={hit_rate:.4f} | NDCG@{K}={ndcg:.4f} | '
+        f'samples={total_predictions} | elapsed={elapsed:.1f}s'
+    )
 
     return {
         **parameters,
@@ -179,7 +203,7 @@ def run_configuration(parameters):
         'hit_rate': hit_rate,
         'ndcg': ndcg,
         'test_samples': total_predictions,
-        'elapsed_seconds': time.perf_counter() - start,
+        'elapsed_seconds': elapsed,
     }
 
 

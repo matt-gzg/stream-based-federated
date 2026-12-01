@@ -1,0 +1,559 @@
+===============================================================================
+AULA DE BOLSO — PRIVACIDADE DIFERENCIAL
+Material de estudo para explicar a Seção 2.3 do relatório
+===============================================================================
+
+Como usar este arquivo
+----------------------
+Cada subtópico tem a mesma estrutura:
+
+  1. O QUE O TEXTO DIZ        -> resumo do que está escrito no relatório
+  2. EXPLICANDO SEM FÓRMULA   -> a ideia em linguagem comum
+  3. A FÓRMULA, TRADUZIDA     -> o que cada símbolo faz
+  4. EXEMPLO NUMÉRICO         -> com os números do próprio trabalho
+  5. ANALOGIA                 -> para usar na apresentação
+  6. COMO EXPLICAR EM 30 S    -> frase pronta
+  7. SE PERGUNTAREM...        -> respostas curtas para perguntas prováveis
+
+No fim há um glossário e um roteiro de 5 minutos.
+
+
+===============================================================================
+MAPA MENTAL DA SEÇÃO
+===============================================================================
+
+A seção responde a quatro perguntas, nesta ordem:
+
+  (1) O que significa "privacidade" de forma matemática?      -> Definição
+  (2) Como se mede o risco de um mecanismo?                   -> Sensibilidade
+  (3) Como se garante que o risco é limitado?                 -> Ruído e clipping
+  (4) Esse limite vale quando o mecanismo é usado muitas vezes? -> Composição
+
+Depois disso, a seção discute três consequências práticas:
+
+  - onde colocar o ruído (local ou central);
+  - o que é permitido fazer depois do ruído (pós-processamento);
+  - até onde a garantia vai (alcance).
+
+E fecha com a contabilidade do orçamento, que é a aplicação de tudo isso ao
+caso do trabalho.
+
+
+===============================================================================
+1. DEFINIÇÃO FORMAL DE (ε, δ)-DP
+===============================================================================
+
+1.1 O QUE O TEXTO DIZ
+Um mecanismo aleatório M satisfaz (ε, δ)-privacidade diferencial se, para
+quaisquer dois conjuntos vizinhos D e D' e qualquer evento S:
+
+    Pr[M(D) pertence a S]  <=  e^ε . Pr[M(D') pertence a S]  +  δ
+
+1.2 EXPLICANDO SEM FÓRMULA
+A definição compara duas execuções do mesmo mecanismo sobre dois bancos de
+dados que diferem em uma pessoa. Ela exige que as distribuições de saída sejam
+parecidas: o que sai de D não pode ser muito mais provável do que o que sairia
+de D'. Se forem parecidas, ninguém consegue usar a saída para concluir "essa
+pessoa estava no banco de dados".
+
+"Vizinhos" é a chave: a definição não fala de qualquer par de bancos, mas de
+pares que diferem em exatamente uma unidade protegida (um usuário, no nosso caso).
+
+1.3 A FÓRMULA, TRADUZIDA
+  - M .............. o algoritmo que publica algo com aleatoriedade
+  - D, D' .......... dois bancos de dados vizinhos
+  - S .............. qualquer conjunto de resultados possíveis
+  - Pr[...] ........ probabilidade do resultado cair em S
+  - e^ε ............ fator multiplicativo máximo entre as duas probabilidades
+  - δ .............. probabilidade de a garantia falhar
+
+Lendo em voz alta: "a chance de qualquer resultado, no banco com a pessoa, é no
+máximo e^ε vezes a chance do mesmo resultado no banco sem ela, mais uma margem
+δ de falha".
+
+Por que e^ε e não ε? Porque ε é um limite no logaritmo da razão. Se ε = 1, a
+razão máxima é e^1 = 2,72. Se ε = 0,1, a razão é 1,105 — praticamente
+indistinguível.
+
+1.4 O QUE SIGNIFICAM ε E δ
+  ε pequeno -> saídas quase idênticas -> mais privacidade, menos utilidade
+  ε grande  -> saídas muito diferentes -> menos privacidade, mais utilidade
+
+  δ = 0     -> privacidade "pura" (o limite vale sempre)
+  δ > 0     -> privacidade "aproximada": com probabilidade δ o limite pode
+               ser violado. Na prática usa-se δ entre 10^-5 e 10^-6, sempre
+               muito menor que 1/número de usuários.
+
+O trabalho usa δ = 10^-5 e justifica: é pequeno o bastante para que a chance de
+falha seja desprezível diante de 146.787 usuários.
+
+1.5 NÍVEIS DE VIZINHANÇA (quem está protegido)
+  - nível de registro: D e D' diferem em UMA interação.
+  - nível de usuário:  D e D' diferem em TODO o histórico de UMA pessoa.
+  - nível de item:     D e D' diferem em todas as interações com UM item.
+
+O trabalho usa nível de usuário. Motivo: em recomendação, o dado sensível é o
+conjunto de interações de uma pessoa, não uma interação isolada. Proteger só o
+registro permitiria inferir o histórico inteiro somando vazamentos pequenos.
+
+1.6 EXEMPLO NUMÉRICO
+Suponha ε = 1. Se a probabilidade de um resultado com a pessoa no banco é 0,10,
+a mesma probabilidade sem ela não pode ser menor que 0,10 / 2,72 = 0,037. A
+razão entre as duas é limitada; nenhuma das duas pode ser "muito mais provável".
+
+1.7 ANALOGIA
+Imagine duas salas idênticas, com uma pessoa de diferença. Você recebe uma foto
+embaçada de uma das salas e precisa dizer qual é. ε mede o quanto a foto pode
+ajudar nessa decisão. Se as fotos são praticamente iguais, você não decide.
+
+1.8 COMO EXPLICAR EM 30 SEGUNDOS
+"Privacidade diferencial é uma promessa sobre o algoritmo, não sobre o banco.
+Ela diz: troque uma pessoa do dataset e a distribuição dos resultados quase não
+muda. ε controla o quanto 'quase'; δ é a chance de a promessa falhar."
+
+1.9 SE PERGUNTAREM...
+  "Por que não anonimizar?" -> Anonimização pode ser revertida por ligação com
+  outros dados. DP é uma garantia sobre o algoritmo, válida mesmo contra um
+  atacante que conhece todo o resto do banco.
+
+  "ε = 5 é bom?" -> Depende do domínio. Em censo, ε < 1. Em aprendizado de
+  máquina com muitos releases, valores maiores são comuns. O importante é
+  declarar o ε e a unidade protegida.
+
+
+===============================================================================
+2. SENSIBILIDADE E MECANISMO GAUSSIANO
+===============================================================================
+
+2.1 O QUE O TEXTO DIZ
+Sensibilidade L2 é a maior variação que uma unidade protegida pode causar:
+
+    Delta_2 f = max sobre D~D' de || f(D) - f(D') ||_2
+
+O mecanismo gaussiano publica f(D) + z, com z ~ N(0, sigma^2 . Delta^2 . I).
+Ele garante (ε, δ)-DP se sigma >= sqrt(2 ln(1,25/δ)) / ε, para ε <= 1.
+
+2.2 EXPLICANDO SEM FÓRMULA
+Antes de colocar ruído, é preciso saber qual é o "estrago máximo" que uma
+pessoa pode fazer no resultado. Isso é a sensibilidade. Se uma pessoa pode
+mudar o resultado em 100 unidades, o ruído tem que ser da ordem de 100. Se ela
+só pode mudar em 1, o ruído pode ser pequeno.
+
+O mecanismo gaussiano é a receita: some ruído normal, com desvio proporcional à
+sensibilidade. O fator de proporção é sigma.
+
+2.3 A FÓRMULA, TRADUZIDA
+  - Delta_2 f ...... o pior caso: quanto UMA pessoa muda a saída, em norma L2
+  - sigma .......... quantas "sensibilidades" de ruído serão somadas
+  - z .............. vetor de ruído, uma gaussiana por coordenada
+  - a condição sigma >= ... diz quanto ruído é preciso para um dado (ε, δ)
+
+O ponto central: o ruído NÃO é um número absoluto. Ele é SEMPRE proporcional à
+sensibilidade. Se alguém propuser "adicione ruído de desvio 0,1", pergunte:
+0,1 em relação a quê?
+
+2.4 A DIMENSÃO ENTRA NA CONTA
+Com d dimensões, cada coordenada recebe uma gaussiana de desvio sigma . Delta.
+A norma esperada do vetor de ruído é sigma . Delta . raiz(d).
+
+  d = 200  ->  raiz(200) = 14,1
+
+Ou seja: ruído pequeno por coordenada vira ruído grande no vetor. É por isso
+que modelos de alta dimensão sofrem tanto com DP — e por isso, no trabalho, o
+ruído necessário explode antes de o ε ficar aceitável.
+
+2.5 EXEMPLO NUMÉRICO DO TRABALHO
+Com C = 2,5 e sigma = 0,5:
+  - desvio por coordenada = sigma . C = 0,5 . 2,5 = 1,25
+  - norma esperada do vetor de ruído = 1,25 . raiz(200) = 17,7
+  - o delta típico tem norma ~0,05 a 0,4
+  -> o ruído é dezenas de vezes maior que o sinal.
+
+2.6 ANALOGIA
+É como medir a altura de uma pessoa com uma régua que treme. Quanto mais
+imprecisa a régua (ruído), menos você sabe. A sensibilidade é o quanto a
+presença de uma pessoa muda a medida; o ruído precisa ser proporcional a isso.
+
+2.7 COMO EXPLICAR EM 30 SEGUNDOS
+"A sensibilidade é o pior caso de influência de uma pessoa. O mecanismo
+gaussiano soma ruído proporcional a esse pior caso. Se a sensibilidade é
+grande, o ruído também é — e em 200 dimensões o ruído se acumula."
+
+2.8 SE PERGUNTAREM...
+  "Por que gaussiana e não Laplace?" -> Laplace serve para sensibilidade L1;
+  a gaussiana combina melhor com norma L2 e com a contabilidade por RDP.
+
+  "Por que ε <= 1 na fórmula?" -> É a condição clássica do teorema de Dwork &
+  Roth. Para ε maiores, usam-se limites mais precisos (é o que a RDP faz).
+
+
+===============================================================================
+3. CLIPPING
+===============================================================================
+
+3.1 O QUE O TEXTO DIZ
+clip(x, C) = x . min(1, C / ||x||).
+Com todas as contribuições limitadas a C, a soma tem sensibilidade no máximo C.
+
+3.2 EXPLICANDO SEM FÓRMULA
+A sensibilidade precisa ser finita para o ruído ser calculável. Se um cliente
+pode enviar um vetor de norma 1000, o ruído teria que ser gigante. O clipping
+impõe um teto: cada cliente contribui com no máximo C.
+
+Se o vetor já tem norma menor que C, nada acontece. Se passa, ele é encolhido
+até a norma C, mantendo a direção.
+
+3.3 A FÓRMULA, TRADUZIDA
+  - ||x|| .......... norma do vetor enviado pelo cliente
+  - C .............. teto permitido
+  - min(1, C/||x||)  vale 1 se o vetor é pequeno; vale C/||x|| se é grande
+  - o produto encolhe o vetor proporcionalmente, sem mudar a direção
+
+3.4 O COMPROMISSO DE C
+  C pequeno -> corta atualizações informativas -> modelo pior (viés)
+  C grande  -> preserva informação -> exige mais ruído -> privacidade pior
+
+No trabalho, C foi calibrado no percentil 95 das contribuições observadas:
+  C = 2,50 no modo relaxado
+  C = 4,38 no modo estrito
+Com C = 0,40 (valor inicial), o clipping custava 19% do HR sozinho.
+
+3.5 EXEMPLO NUMÉRICO
+Se um cliente envia um vetor de norma 5 e C = 2,5:
+  fator = 2,5 / 5 = 0,5
+  vetor final tem norma 2,5, mesma direção.
+A informação de direção é preservada; a de magnitude é truncada.
+
+3.6 ANALOGIA
+É como limitar o volume máximo de cada pessoa numa votação: ninguém pode
+gritar mais alto que o limite. Isso impede que uma pessoa domine a média.
+
+3.7 COMO EXPLICAR EM 30 SEGUNDOS
+"O clipping põe um teto na contribuição de cada cliente. Sem teto, a
+sensibilidade seria desconhecida e o ruído não teria escala. O custo é que
+atualizações muito grandes perdem magnitude."
+
+3.8 SE PERGUNTAREM...
+  "O clipping não perde informação?" -> Perde magnitude, não direção. E o
+  limiar pode ser calibrado por quantil para cortar pouco.
+
+  "C é sigiloso?" -> Não precisa ser. É um hiperparâmetro público do mecanismo.
+
+
+===============================================================================
+4. COMPOSIÇÃO E CONTABILIDADE POR RDP
+===============================================================================
+
+4.1 O QUE O TEXTO DIZ
+Publicar várias vezes consome orçamento. A soma sequencial (ε_total = soma dos
+ε_i) é conservadora. RDP compõe melhor:
+
+    eps_RDP(alpha) = soma_i eps_i(alpha)
+    eps_i(alpha) = alpha / (2 sigma^2)          [mecanismo gaussiano]
+    eps = min_alpha [ eps_RDP(alpha) + ln(1/δ)/(alpha - 1) ]
+
+4.2 EXPLICANDO SEM FÓRMULA
+Cada liberação (cada rodada em que o usuário aparece) gasta um pouco de
+privacidade. Se você publica 100 vezes, não pode fingir que publicou uma. A
+pergunta é: como somar esse gasto sem exagerar?
+
+A soma direta (composição sequencial) é pessimista. RDP é uma forma mais
+precisa de contabilizar: em vez de um único número, ela descreve o gasto como
+uma curva em função de um parâmetro alpha. No fim, escolhe-se o ponto da curva
+que minimiza o ε final.
+
+4.3 A FÓRMULA, TRADUZIDA
+  - alpha .......... ordem da divergência de Rényi; é um "botão" de ajuste
+  - eps_i(alpha) ... custo de UMA liberação, para aquela ordem
+  - soma_i ......... composição: custos se somam
+  - min_alpha ...... escolhe-se a ordem que dá o menor ε final
+  - ln(1/δ)/(alpha-1) é o preço da conversão para (ε, δ)
+
+O ponto contraintuitivo: eps_i(alpha) NÃO depende de C. Só de sigma. O clipping
+entra na razão ruído/sensibilidade, não no orçamento.
+
+4.4 POR QUE RDP É MELHOR
+Com muitas liberações, a soma direta cresce linearmente em T. RDP captura o
+crescimento real, que é da ordem de raiz(T).
+
+  Exemplo: 1.000 liberações iguais.
+    soma direta: ~1.000 x o custo de uma
+    RDP:         ~raiz(1.000) = 32 x o custo de uma
+
+4.5 EXEMPLO NUMÉRICO DO TRABALHO
+sigma = 0,5, delta = 10^-5, T = 31,4 (usuário médio da validação):
+  eps_RDP(alpha) = 31,4 . alpha / (2 . 0,25) = 62,8 . alpha
+  minimizando com a conversão: ε ~ 117
+Para T = 379 (usuário mais pesado da validação): ε ~ 949.
+Para T = 5.525 (usuário mais pesado do teste): ε ~ 12.270 no mesmo sigma.
+
+4.6 ANALOGIA
+É um livro-caixa. Cada compra (liberação) debita um valor. A soma simples
+assume que todas as compras são independentes do pior jeito; a RDP reconhece
+que os erros se combinam de forma mais favorável, como variâncias que somam.
+
+4.7 COMO EXPLICAR EM 30 SEGUNDOS
+"Compor é somar o gasto de cada publicação. A soma direta exagera. RDP soma de
+forma mais justa, por meio de uma curva parametrizada por alpha, e no fim
+converte para o ε usual. É a mesma garantia, com um número menor."
+
+4.8 SE PERGUNTAREM...
+  "Por que não usar só a composição básica?" -> Porque, com milhares de
+  liberações, ela produz um ε tão grande que nenhum mecanismo seria viável.
+  RDP é o padrão atual.
+
+  "O que é alpha?" -> Um parâmetro matemático da contabilidade. Não tem
+  significado físico; serve para obter o limite mais apertado.
+
+
+===============================================================================
+5. PRIVACIDADE LOCAL E CENTRAL
+===============================================================================
+
+5.1 O QUE O TEXTO DIZ
+Local: cada cliente perturba sua própria contribuição antes de enviar. O
+agregador não precisa ser confiável.
+Central: o agregador recebe as contribuições sem ruído e perturba o resultado
+agregado. Exige confiança no agregador, mas gasta menos ruído.
+
+5.2 EXPLICANDO SEM FÓRMULA
+A pergunta é: em que ponto do caminho o ruído entra?
+
+  Local:   cliente -> [ruído] -> servidor
+  Central: cliente -> servidor -> [ruído] -> resultado
+
+Na local, mesmo que o servidor seja malicioso, ele só vê valores já
+perturbados. Na central, o servidor vê os valores reais — é preciso confiar nele.
+
+5.3 A DIFERENÇA DE RUÍDO
+Com k clientes contribuindo para o mesmo item:
+
+  Local:   cada um adiciona ruído; a soma tem desvio sigma . C . raiz(k)
+  Central: um único ruído; desvio sigma . C
+
+Ou seja, a central é raiz(k) vezes melhor. MAS isso só vale se k > 1.
+
+No trabalho, com agregação a cada 20 eventos, k tem média 1,016 e p90 = 1.
+Logo, raiz(k) ~ 1 e as duas formas empatam. Foi o que os experimentos mostraram.
+
+5.4 ANALOGIA
+Local: cada pessoa sussurra uma resposta já distorcida para o organizador.
+Central: cada pessoa entrega a resposta exata para um organizador de confiança,
+que soma tudo e só então distorce o total.
+
+5.5 COMO EXPLICAR EM 30 SEGUNDOS
+"Local protege mesmo contra servidor malicioso, ao custo de mais ruído.
+Central gasta menos ruído, mas exige confiar no servidor. A vantagem da central
+é raiz(k): se cada item recebe um único cliente por rodada, não há vantagem."
+
+5.6 SE PERGUNTAREM...
+  "Qual é melhor?" -> Depende do modelo de ameaça. Se o servidor é confiável,
+  central. Se não, local. E depende de k: sem agregação, local e central
+  coincidem.
+
+  "Por que a central tem raiz(k)?" -> Porque k ruídos independentes somados
+  têm desvio raiz(k) vezes o de um só; um único ruído não acumula.
+
+
+===============================================================================
+6. PÓS-PROCESSAMENTO E O DIVISOR PÚBLICO
+===============================================================================
+
+6.1 O QUE O TEXTO DIZ
+Se M garante (ε, δ)-DP e g não usa os dados originais, então g(M(D)) também
+garante. Publicar a soma das contribuições limitadas é válido; dividir por uma
+constante pública B também. Dividir pelo número de contribuintes, não.
+
+6.2 EXPLICANDO SEM FÓRMULA
+Pós-processamento é "mexer no resultado sem olhar o banco". Isso é de graça:
+se o resultado já é privado, qualquer transformação que não consulte os dados
+continua privada.
+
+O problema surge quando a transformação usa os dados. Dividir pela contagem de
+contribuintes parece inocente, mas a contagem é uma informação do banco. Quem
+divide por ela está publicando uma função que depende dos dados — e a
+sensibilidade deixa de ser a que foi calibrada.
+
+6.3 A FÓRMULA, TRADUZIDA
+  S(D) = soma_i clip(delta_i, C)      -> sensibilidade C
+  S(D) / B, com B público             -> sensibilidade C/B, válido
+  S(D) / (número observado)           -> não é pós-processamento, inválido
+
+6.4 O CASO DO TRABALHO
+A agregação do FISGD divide pela soma dos pesos de atividade:
+
+    update(item) = soma_u n_u . delta_u,i  /  soma_u n_u
+
+O denominador soma n_u vem dos dados (média 7,9; varia de 1 a 20). Por isso,
+com ele, a garantia formal não vale. As duas saídas:
+
+  1) tratar a soma n_u como pública  -> garantia condicionada ao padrão de
+     participação (modo relaxado);
+  2) usar um divisor público        -> garantia plena, mas muda a escala do
+     passo (modo estrito).
+
+O trabalho mediu as duas.
+
+6.5 ANALOGIA
+É como publicar a média de gastos de um grupo. Se você publica a soma e divide
+por 10 (um número que você anunciou antes), tudo bem. Se divide pelo número
+real de pessoas do grupo, você acabou de publicar esse número também — e ele
+não estava protegido.
+
+6.6 COMO EXPLICAR EM 30 SEGUNDOS
+"Pós-processamento é o que se pode fazer depois do ruído sem gastar orçamento.
+Só vale se a operação não olhar os dados. Dividir por uma constante pública
+pode; dividir pela contagem observada não pode, porque a contagem é dado."
+
+6.7 SE PERGUNTAREM...
+  "Então a normalização do FISGD quebra a garantia?" -> Sim, a normalização
+  original. Foi por isso que o trabalho definiu dois modos.
+
+  "Por que o epsilon é igual nos dois modos?" -> Porque o ruído e a
+  sensibilidade são divididos pelo mesmo fator. A razão ruído/sensibilidade
+  continua sigma.
+
+
+===============================================================================
+7. ALCANCE DA GARANTIA
+===============================================================================
+
+7.1 O QUE O TEXTO DIZ
+DP no nível de usuário limita o que se infere sobre a participação do conjunto
+de interações daquela pessoa. Não protege, necessariamente, todos os metadados.
+Se o agregador recebe a identidade e o item, o padrão de participação é visível.
+
+7.2 EXPLICANDO SEM FÓRMULA
+Há duas informações diferentes em jogo:
+
+  - o CONTEÚDO: o quanto o vetor do item mudou por causa daquele usuário;
+  - a PARTICIPAÇÃO: o fato de aquele usuário ter interagido com aquele item.
+
+A DP com ruído no vetor protege o conteúdo. Não esconde o fato. Se o servidor
+recebe "usuário 42 atualizou o item 7", ele já sabe da participação, mesmo que
+o vetor esteja irreconhecível.
+
+7.3 O QUE RESOLVERIA
+Agregação segura: o servidor vê apenas a soma, não as mensagens individuais.
+Nesse caso, participação e conteúdo ficam escondidos juntos.
+
+7.4 ANALOGIA
+É como enviar uma carta dentro de um envelope lacrado: o conteúdo está
+protegido, mas o remetente e o destinatário estão no envelope.
+
+7.5 COMO EXPLICAR EM 30 SEGUNDOS
+"A garantia cobre o que o usuário enviou, não o fato de ter enviado. Sem
+agregação segura, o servidor aprende quais itens cada usuário tocou."
+
+7.6 SE PERGUNTAREM...
+  "Então a privacidade é parcial?" -> É delimitada. O trabalho declara
+  exatamente o que ela cobre, em vez de prometer mais do que entrega.
+
+
+===============================================================================
+8. CONTABILIDADE DO ORÇAMENTO (T)
+===============================================================================
+
+8.1 O QUE O TEXTO DIZ
+Seja T o número de liberações em que uma unidade aparece. Com T liberações
+gaussianas de razão sigma:
+
+    ε = min_alpha [ T . alpha / (2 sigma^2) + ln(1/δ)/(alpha - 1) ]
+
+8.2 EXPLICANDO SEM FÓRMULA
+O orçamento de um usuário depende de QUANTAS VEZES ele aparece. Quem aparece
+mais gasta mais. Por isso não existe "o ε do modelo": existe o ε de cada
+perfil de usuário.
+
+8.3 NÚMEROS DO TRABALHO
+  Validação: T médio 31,4 | p99 160 | máximo 379
+  Teste:     T médio 25,1 | p99 177 | máximo 5.525
+
+O usuário mais pesado do teste aparece 5.525 vezes — cerca de 15× o máximo da
+validação (379). É ele que determina se a garantia é viável.
+
+8.4 A LEITURA PRÁTICA
+Para ε ~ 1 no usuário mais pesado do teste, seria preciso sigma ~ 400. Com
+C ~ 1, isso é ruído de norma ~5.700 contra um sinal de norma ~1. A utilidade
+do modelo colapsa muito antes.
+
+8.5 COMO EXPLICAR EM 30 SEGUNDOS
+"O orçamento não é um número único. Depende de quantas vezes cada usuário
+aparece. O usuário mais ativo do teste aparece 5.525 vezes; para protegê-lo
+com ε ~ 1, o ruído teria que ser ordens de grandeza maior que o sinal."
+
+8.6 SE PERGUNTAREM...
+  "Por que não reportar só a média?" -> Porque esconde o pior caso. O trabalho
+  reporta média, p99 e máximo.
+
+
+===============================================================================
+GLOSSÁRIO RÁPIDO
+===============================================================================
+
+DP ............ privacidade diferencial (differential privacy)
+ε ............ limite da razão entre probabilidades; menor = mais privado
+δ ............ probabilidade de a garantia falhar; 10^-5 neste trabalho
+M ............ mecanismo aleatório (o algoritmo que publica)
+D, D' ........ datasets vizinhos
+S ............ conjunto de resultados possíveis
+Delta_2 f .... sensibilidade L2: maior influência de uma pessoa
+sigma ........ razão ruído/sensibilidade
+C ............ teto de norma por contribuição (clipping)
+alpha ........ ordem da RDP; parâmetro de contabilidade
+RDP .......... Rényi DP, contabilidade mais precisa que a soma simples
+T ............ número de liberações em que um usuário aparece
+k ............ número de clientes que contribuem para um item numa rodada
+DP local ..... ruído no cliente, antes de enviar
+DP central ... ruído no agregado, no servidor
+
+
+===============================================================================
+ROTEIRO DE 5 MINUTOS PARA A APRESENTAÇÃO
+===============================================================================
+
+(0:00) Definição
+"Privacidade diferencial é uma garantia sobre o algoritmo. A ideia é simples:
+troque uma pessoa do dataset e a distribuição dos resultados quase não muda.
+A equação formaliza esse 'quase' com dois parâmetros: epsilon, que limita a
+razão entre as probabilidades, e delta, que permite uma pequena chance de falha."
+
+(1:00) Como se garante
+"Para garantir isso, precisamos de duas coisas. Primeiro, limitar a influência
+de uma pessoa — isso é a sensibilidade, e é o papel do clipping. Segundo, somar
+ruído proporcional a essa sensibilidade. O ruído não é um número arbitrário: se
+a sensibilidade é C, o desvio é sigma vezes C."
+
+(2:00) O problema da dimensão
+"Aqui aparece a primeira dificuldade. Em 200 dimensões, o ruído se acumula:
+a norma do vetor de ruído cresce com a raiz de d, cerca de 14 vezes. Então um
+ruído pequeno por coordenada vira um ruído grande no vetor."
+
+(3:00) Composição
+"O segundo problema é que o modelo publica muitas vezes. Cada liberação gasta
+orçamento. Somar ingenuamente superestima o gasto; por isso usamos RDP, que
+compõe de forma mais justa e converte para o epsilon usual no final."
+
+(4:00) O ponto do trabalho
+"O trabalho mede isso no caso concreto. O usuário mais ativo do teste aparece
+5.525 vezes. Para chegar a epsilon próximo de 1, o ruído teria que ser centenas
+de vezes a sensibilidade — e a utilidade do modelo já teria desaparecido. O
+resultado é uma fronteira, não um ponto de operação."
+
+(4:40) O alcance
+"Por fim, a garantia cobre o conteúdo da atualização, não o fato de o usuário
+ter interagido. Sem agregação segura, o servidor ainda vê a participação. Isso
+está declarado explicitamente no trabalho."
+
+
+===============================================================================
+TRÊS FRASES PARA GUARDAR
+===============================================================================
+
+1. "DP é uma propriedade do algoritmo, não do dataset: trocar uma pessoa muda
+   pouco a distribuição dos resultados."
+
+2. "O ruído é sempre proporcional à sensibilidade; por isso o clipping vem
+   antes do ruído."
+
+3. "A garantia cobre o conteúdo do update, não a participação do usuário."

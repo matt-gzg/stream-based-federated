@@ -13,6 +13,8 @@ agg_data.txt
 training.log
 ml-100k_cache.pkl
 ml-32m_cache.pkl
+tcc/
+refs/
 
 log.txt
 

@@ -1,0 +1,504 @@
+\documentclass[12pt]{article}
+
+\usepackage{sbc-template}
+\usepackage{graphicx,url}
+\usepackage[utf8]{inputenc}
+\usepackage[brazil]{babel}
+\usepackage{float}
+%\usepackage[latin1]{inputenc}  
+
+\usepackage{amssymb}
+\usepackage{amsmath}
+\usepackage{placeins}
+     
+\sloppy
+
+\title{Stream-Based Recommender Systems: Escalabilidade e Privacidade em Aprendizado Federado}
+
+\author{Matheus Gonzaga\inst{1}, Murilo F. L. Schmitt\inst{1}}
+
+
+\address{Departamento de Ciência da Computação\\ Universidade Estadual do Centro-Oeste
+  (Unicentro)\\
+  Guarapuava -- PR -- Brasil
+  \email{matheus.gonzaga186@gmail.com, mschmitt@unicentro.br}
+}
+
+\begin{document} 
+
+\maketitle
+
+\begin{abstract}
+Stream-based recommender systems update their models as interactions arrive, while federated learning allows training without centralizing user histories. This work evaluates an incremental matrix factorization model (ISGD) and its federated variant, and investigates the effect of differential privacy (DP) on incremental aggregation and on recommendation quality. In the incremental phase, user vectors are kept locally and item-vector updates are aggregated per item. After hyperparameter tuning on a validation window, the models were evaluated on a stream of 3.67 million events. The federated variant achieved an HR@20 8.8\% higher than the centralized variant on validation, but 6.5\% lower in the test phase. On validation, the unweighted sum with a public divisor achieved an HR@20 52.5\% lower than the weighted mean, even before any noise was added. For the privacy budgets considered, the required noise brought the private variants close to the random baseline. The results show that, in this architecture, the aggregation rule and its normalization are as important to the privacy--utility trade-off as the noise itself.
+\end{abstract}
+
+\begin{resumo}
+Sistemas de recomendação baseados em fluxo atualizam seus modelos à medida que as interações chegam, enquanto o aprendizado federado permite treinar sem centralizar o histórico dos usuários. Este trabalho avalia um modelo incremental de fatoração de matrizes e sua variante federada, e investiga o efeito da privacidade diferencial sobre a agregação incremental e a qualidade das recomendações. Durante a fase incremental, os vetores de usuário são mantidos localmente e as atualizações dos vetores de item são agregadas por item. Após o ajuste dos hiperparâmetros em uma janela de validação, os modelos foram avaliados em um fluxo de 3,67 milhões de eventos. A variante federada obteve HR@20 8,8\% superior à variante centralizada na validação, mas 6,5\% inferior na fase de teste. Na validação, a soma não ponderada com divisor público obteve HR@20 52,5\% inferior à média ponderada, antes mesmo da adição de ruído. Nos orçamentos de privacidade considerados, o ruído necessário levou as variantes privadas para perto do baseline aleatório. Os resultados mostram que, nesta arquitetura, a regra de agregação e sua normalização são tão importantes para o \textit{trade-off} entre privacidade e utilidade quanto o próprio ruído.
+\end{resumo}
+
+\section{Introdução}
+\label{sec:intro}
+
+Os Sistemas de Recomendação (SR) selecionam conteúdos, produtos e serviços de acordo com os interesses de cada usuário \cite{adomavicius2005, ricci2022}. Muitos sistemas são treinados em lote (\textit{batch}): o modelo é ajustado sobre um conjunto de dados e atualizado periodicamente. Em outras aplicações, as interações chegam continuamente e formam um fluxo de dados (\textit{data stream}) \cite{gama2007, vinagre2014}. Retreinar o modelo a cada nova interação pode aumentar o custo de processamento e a latência à medida que o histórico cresce. Os Sistemas de Recomendação Baseados em Fluxo de Dados (\textit{Stream-Based Recommender Systems}, SBRS) atualizam o modelo à medida que os eventos chegam e procuram limitar a memória necessária \cite{streambasedsurvey, schmitt2022}. Ao mesmo tempo, precisam lidar com novos usuários e itens, com sinais indiretos e esparsos de preferência (\textit{feedback} implícito) \cite{hu2008, Jannach2018} e com mudanças nos padrões de interação ao longo do tempo, conhecidas como \textit{concept drift} \cite{gama2014}.
+
+A esses desafios soma-se a privacidade. O histórico de interação pode revelar preferências e outros aspectos sensíveis sobre os usuários \cite{friedman2015, jeckmans2013}. Sua centralização amplia as consequências de um eventual vazamento e pode facilitar a reidentificação \cite{narayanan2006}; o tratamento desses dados também está sujeito a exigências legais, como as previstas na LGPD \cite{lgpd}. O Aprendizado Federado (\textit{Federated Learning}, FL) é uma alternativa para treinar modelos sem reunir os dados brutos em um único servidor: os clientes mantêm os dados localmente e compartilham atualizações do modelo \cite{mcmahan2017, yang2019}.
+
+A combinação entre FL e fluxo de dados traz desafios próprios. Os dados locais podem ser esparsos e apresentar distribuições diferentes entre clientes (\textit{non-IID}) \cite{yang2019, silva2023, li2020}. Além disso, a comunicação periódica tem custo e os parâmetros locais podem divergir do estado global entre sincronizações. Manter os dados nos dispositivos reduz sua exposição, mas não garante por si só que as atualizações estejam protegidas: elas também podem revelar informações sobre os exemplos de treinamento \cite{kairouz2021}. A privacidade diferencial (DP) oferece uma garantia formal que limita a influência de uma unidade protegida sobre as saídas publicadas \cite{dwork2014}. Para aplicá-la à agregação federada, é necessário considerar tanto o ruído quanto a sensibilidade da operação, inclusive os fatores usados para normalizar as contribuições.
+
+Um estudo anterior do autor \cite{gonzaga2026} comparou um modelo centralizado e duas variantes federadas no MovieLens 32M. Os HR@20 foram, respectivamente, 0,1224, 0,0616 e 0,0174; a análise apontou a ausência de pré-treinamento, a defasagem dos parâmetros e a agregação como possíveis fatores. O estudo também não incluía inicialização dinâmica nem uma garantia formal de privacidade.
+
+Este trabalho dá continuidade a esse estudo com uma avaliação do ISGD federado e de uma camada de privacidade diferencial. O modelo federado inicializa os vetores de item por treinamento em lote centralizado e, durante o fluxo, agrega as atualizações enviadas pelos clientes. Com hiperparâmetros ajustados em validação, comparamos os modelos em janelas distintas e medimos a qualidade sob diferentes níveis de ruído e orçamentos $(\varepsilon,\delta)$. Os resultados obtidos demonstram que a variante federada supera o ISGD centralizado em 8,8\% na validação, mas fica 6,5\% abaixo dele no fluxo de 3,67 milhões de eventos. Na validação, a soma não ponderada com divisor público reduz o HR@20 em 52,5\% em relação à média ponderada, antes mesmo da adição de ruído, e, nos orçamentos de privacidade considerados, o ruído necessário leva as variantes privadas ao nível da recomendação aleatória. Nesta arquitetura, a normalização da agregação afeta o compromisso entre privacidade e utilidade tanto quanto o ruído. O restante do trabalho está organizado como segue. A Seção~\ref{sec:teoria} apresenta a fundamentação; a Seção~\ref{sec:relacionados}, os trabalhos relacionados; a Seção~\ref{sec:metodos}, os métodos; a Seção~\ref{sec:resultados}, os resultados; e a Seção~\ref{sec:conclusoes}, as conclusões e limitações.
+
+\section{Fundamentação Teórica}
+\label{sec:teoria}
+
+Esta seção apresenta os conceitos necessários para compreender o problema estudado: recomendação em fluxo de dados, aprendizado federado e privacidade diferencial. O foco está nas questões que surgem quando essas três áreas são combinadas.
+
+\subsection{Sistemas de Recomendação}
+\label{sec:sr}
+
+\subsubsection{Sistemas de Recomendação Baseados em Fluxo de Dados}
+
+No treinamento em lote (\textit{batch}), as interações são reunidas e armazenadas para ajustar o modelo em etapas periódicas. Novos dados podem exigir outro ciclo de treinamento, muitas vezes com parte do histórico acumulado, o que aumenta o custo computacional, a memória necessária para armazenar esse histórico e a latência conforme o conjunto cresce \cite{streambasedsurvey, alghossein2018, gama2007}.
+
+Em um fluxo de dados (\textit{data stream}), os eventos chegam em sequência e são processados à medida que são observados \cite{gama2007, vinagre2014}. Sistemas de Recomendação Baseados em Fluxo de Dados (SBRS) atualizam o modelo incrementalmente, buscando aprender continuamente sem armazenar ou reprocessar todo o histórico \cite{streambasedsurvey, schmitt2022}.
+
+Essa atualização permite incorporar interações recentes e novos usuários ou itens, embora a falta de histórico gere \textit{cold start} \cite{koren2010, schein2002}. Como o modelo pode não revisitar eventos anteriores, também precisa lidar com mudanças nas preferências e na distribuição dos dados (\textit{concept drift}) \cite{gama2014}. Esses problemas são inerentes à área, mas não serão abordados neste trabalho.
+
+\subsubsection{Fatoração de Matrizes para Recomendação Incremental}
+\label{sec:mf}
+
+Na filtragem colaborativa, as recomendações são produzidas a partir do histórico de interações entre usuários e itens, sem depender necessariamente de atributos explícitos dos itens \cite{adomavicius2005}. Uma das abordagens mais utilizadas para esse problema é a fatoração de matrizes. Em vez de representar diretamente todas as interações, o modelo associa a cada usuário e a cada item um vetor latente de dimensão $d$. A afinidade entre um usuário $u$ e um item $i$ é então estimada pelo produto interno entre esses vetores, conforme definido na Equação~\eqref{eq:afinidade} \cite{koren2009}:
+
+\begin{equation}
+    \hat{r}_{ui} = q_i^T p_u
+    \label{eq:afinidade}
+\end{equation}
+
+\noindent em que $p_u$ representa o vetor latente do usuário, $q_i$ representa o vetor latente do item e $\hat{r}_{ui}$ é a estimativa da preferência do usuário. Em sistemas baseados em \textit{feedback} implícito, uma interação observada entre $u$ e $i$ pode ser representada por um erro de predição em relação ao valor-alvo, conforme a Equação~\eqref{eq:erro}:
+
+\begin{equation}
+e_{ui}^{(t)} = 1 - (q_i^{(t)})^T p_u^{(t)}
+\label{eq:erro}
+\end{equation}
+
+Esse erro mede a distância entre a pontuação atual e o valor-alvo atribuído à interação observada. Na iteração $t$, a descida de gradiente estocástica (SGD) atualiza os dois vetores a partir dos valores anteriores à atualização, com taxa de aprendizado $\gamma$ e regularização $\lambda$ \cite{koren2009, vinagre2014}, conforme as Equações~\eqref{eq:update-u} e~\eqref{eq:update-i}:
+
+\begin{equation}
+p_u^{(t+1)} = p_u^{(t)} + \gamma\,(e_{ui}^{(t)} q_i^{(t)} - \lambda\, p_u^{(t)})
+\label{eq:update-u}
+\end{equation}
+\begin{equation}
+q_i^{(t+1)} = q_i^{(t)} + \gamma\,(e_{ui}^{(t)} p_u^{(t)} - \lambda\, q_i^{(t)})
+\label{eq:update-i}
+\end{equation}
+
+Treinada em lote, a fatoração de matrizes pressupõe uma matriz de interações fixa. Com SGD, porém, cada evento pode atualizar apenas os vetores do usuário e do item envolvidos, permitindo aprendizagem incremental, como já estudado na literatura \cite{vinagre2014}. Mais detalhes sobre fatoração de matrizes, \textit{feedback} implícito e SGD estão no trabalho anterior citado na introdução.
+
+\subsubsection{Avaliação Prequencial}
+\label{sec:prequencial}
+
+Em fluxo, a avaliação deve respeitar a ordem temporal: uma divisão aleatória pode permitir que eventos futuros influenciem o treino e produzir estimativas otimistas. Na avaliação prequencial (\textit{test-then-train}), o modelo recomenda com seu estado atual, a interação é avaliada e só então incorporada \cite{dawid1984, vinagre2014}. Usuários sem representação não recebem recomendação personalizada; para os demais, itens já observados são removidos do ranking.
+
+\subsubsection{Métricas de ranking}
+\label{sec:metricas}
+
+Cada interação observada fornece um único item relevante: o item $i_t$ que de fato apareceu no evento. Seja $r_t$ a posição do item observado no ranking do evento $t$, com posições iniciadas em 1, e $N$ o número de eventos com avaliação válida. O Hit Rate@K (HR@K) é a proporção de eventos em que o item observado aparece entre os $K$ primeiros \cite{streambasedsurvey}, conforme a Equação~\eqref{eq:hr}:
+
+\begin{equation}
+\text{HR@}K = \frac{1}{N} \sum_{t} \mathbf{1}[\, r_t \le K \,]
+\label{eq:hr}
+\end{equation}
+
+O NDCG@K atribui mais peso aos acertos nas primeiras posições \cite{jarvelin2002, nikolakopoulos2020}, conforme a Equação~\eqref{eq:ndcg}:
+
+\begin{equation}
+\text{NDCG@}K = \frac{1}{N} \sum_{t} \frac{\mathbf{1}[\, r_t \le K \,]}{\log_2(r_t + 1)}
+\label{eq:ndcg}
+\end{equation}
+
+\noindent Quando o item não aparece no ranking, sua contribuição é zero para ambas as métricas. Antes da avaliação, os itens que o usuário já viu são removidos dos candidatos, para que a métrica meça a descoberta de novas interações. Como referência, um ranking aleatório uniforme tem HR@K esperado igual a $\min(K, |I_t|)/|I_t|$, em que $I_t$ é o conjunto de candidatos naquele evento.
+
+\subsection{Aprendizado federado}
+\label{sec:fl}
+
+\subsubsection{O paradigma federado}
+
+No aprendizado federado, os dados permanecem nos clientes, que atualizam cópias locais do modelo e enviam atualizações ao servidor para agregação \cite{mcmahan2017}. Isso evita transferir exemplos de treinamento, mas não garante a privacidade das atualizações.
+
+No FedAvg, o servidor distribui o modelo global $w_t$ aos clientes selecionados, que treinam localmente e retornam versões $w_{t+1}^k$. O servidor calcula uma média ponderada pelo número de exemplos locais $n_k$, conforme a Equação~\eqref{eq:fedavg}:
+
+\begin{equation}
+w_{t+1} = \sum_{k} \frac{n_k}{n}\, w_{t+1}^k, \qquad n = \sum_k n_k
+\label{eq:fedavg}
+\end{equation}
+
+O modelo agregado é redistribuído na rodada seguinte.
+
+Embora reduza a exposição dos dados, o FL não elimina riscos: atualizações podem revelar informações sobre os exemplos de treinamento \cite{kairouz2021}. O desempenho também depende da participação, heterogeneidade dos clientes e capacidade de comunicação.
+
+Em recomendação, os dados locais tendem a ser esparsos e não independentes e identicamente distribuídos (\textit{non-IID}): cada cliente observa parte do catálogo e pode ter preferências distintas \cite{yang2019, silva2023}. O desafio é conciliar personalização local e padrões globais sem compartilhar os dados brutos.
+
+
+\subsubsection{Agregação por item em filtragem colaborativa federada}
+
+Em uma arquitetura de filtragem colaborativa federada, os vetores de usuário podem permanecer nos dispositivos e os vetores de item ser mantidos pelo servidor, que agrega as atualizações recebidas. Esse esquema, denominado \textbf{agregação por item}, foi proposto no contexto de filtragem colaborativa federada \cite{ammad2019} e também aparece em outras formulações \cite{chai2021}. Clientes enviam vetores ou atualizações em relação ao estado recebido; a agregação combina contribuições para o mesmo item \cite{yi2021, lightfr2023}. Como cada cliente altera apenas parte do catálogo, essas atualizações podem ser esparsas \cite{saiapin2024}. Diferentemente do FedAvg, que agrega um modelo por cliente, aqui a agregação é feita por item: o servidor reúne as contribuições de vários clientes para o mesmo vetor de item.
+  
+Em termos de comunicação, a agregação por item tende a ser mais escalável que o FedAvg no envio quando as atualizações são esparsas. No FedAvg, cada cliente transmite o modelo completo a cada rodada \cite{mcmahan2017}; na agregação por item, o cliente pode enviar apenas as atualizações dos itens com os quais interagiu, de modo que o custo de envio cresce com o número de itens observados, e não com o tamanho do catálogo \cite{chai2021, yi2021}. Agregar somente as contribuições dos clientes que de fato atualizaram cada item também evita diluir atualizações esparsas em médias com clientes que não interagiram com o item, o que tende a acelerar a convergência \cite{perifanis2022}. Por outro lado, o servidor ainda precisa distribuir os vetores de item aos clientes, um custo que cresce com o catálogo e que motivou representações compactas e o envio apenas de itens candidatos \cite{lightfr2023, yi2021}. Além disso, o envio esparso revela quais itens o cliente observou; para ocultar esse conjunto, é preciso enviar atualizações para todos os itens, e a vantagem de comunicação no envio desaparece \cite{chai2021}.
+
+\subsubsection{Atualização do cliente}
+
+No FedAvg, o cliente pode devolver o modelo local ou a diferença entre o modelo local e o global; as duas formas são equivalentes. Em filtragem colaborativa, o vetor de usuário fica no cliente e podem ser enviadas apenas as atualizações correspondentes aos itens com os quais ele interagiu. Ao final do intervalo, calcula-se:
+
+\begin{equation}
+\delta_{u,i} = q_{\text{local}}(u, i) - q_{\text{global}}(u, i)
+\label{eq:atualizacao}
+\end{equation}
+
+\noindent em que $q_{\text{local}}(u,i)$ é a cópia local do vetor do item $i$ após o treino no cliente $u$, e $q_{\text{global}}(u,i)$ é o vetor recebido no início do intervalo \cite{mcmahan2018}. Assim, $\delta_{u,i}$ é a diferença do mesmo vetor de item antes e depois do treino local, e não uma diferença entre itens distintos. Contribuições ao mesmo item podem ser combinadas por média ponderada:
+
+\begin{equation}
+\text{update}(i) = \frac{\sum_u n_u\, \delta_{u,i}}{\sum_u n_u}
+\label{eq:media}
+\end{equation}
+
+\noindent em que $n_u$ é o número de interações do usuário no intervalo. O vetor global do item é então atualizado por $q_{\text{global}}(i) \leftarrow q_{\text{global}}(i) + \text{update}(i)$. A ponderação favorece clientes mais ativos; após a agregação, o vetor global é redistribuído e substitui as cópias locais \cite{mcmahan2017, fedrap2024, saiapin2024}.
+
+\subsection{Privacidade diferencial}
+\label{sec:dp}
+
+Privacidade diferencial (DP) é uma propriedade de um mecanismo aleatório, não uma propriedade intrínseca do conjunto de dados. Sua finalidade é limitar o quanto a saída do mecanismo pode mudar quando se altera a unidade protegida \cite{dwork2014}.
+
+Para definir essa unidade, considera-se um par de conjuntos vizinhos $D$ e $D'$, que diferem pela inclusão, remoção ou substituição de uma unidade, conforme a relação de vizinhança escolhida. Um mecanismo aleatório $M$ satisfaz $(\varepsilon,\delta)$-DP se a Equação~\eqref{eq:dp} vale para todo par vizinho e todo conjunto de resultados possíveis $S$:
+
+\begin{equation}
+\Pr[M(D) \in S] \le e^{\varepsilon}\Pr[M(D') \in S] + \delta.
+\label{eq:dp}
+\end{equation}
+
+Quanto menores $\varepsilon$ e $\delta$, mais próximas ficam as distribuições das saídas para conjuntos vizinhos. O parâmetro $\delta$ permite uma pequena probabilidade de violação da comparação. Neste trabalho, a unidade de interesse é o usuário: a garantia não deve ser interpretada como proteção de uma única interação isolada \cite{friedman2015}.
+
+O mecanismo precisa limitar a influência de cada unidade protegida. A sensibilidade $L_2$ de uma função mede a maior variação que ela pode sofrer entre conjuntos vizinhos. Uma forma de limitar essa variação é aplicar \textit{clipping} às contribuições vetoriais \cite{abadi2016, mcmahan2018}, conforme a Equação~\eqref{eq:clip}:
+
+\begin{equation}
+\text{clip}(x, C) =
+\begin{cases}
+x \cdot \min\left(1, \frac{C}{\|x\|_2}\right), & \|x\|_2 > 0,\\
+0, & \|x\|_2 = 0.
+\end{cases}
+\label{eq:clip}
+\end{equation}
+
+Depois do recorte, a norma de cada contribuição é no máximo $C$. Para uma soma com uma contribuição limitada por usuário, a sensibilidade é $C$ sob vizinhança add/remove e pode chegar a $2C$ sob vizinhança de substituição. O ruído gaussiano é calibrado para a sensibilidade e acrescentado à soma; nesta notação, $\sigma$ é o multiplicador de ruído, de modo que o desvio padrão por coordenada é $\sigma C$ \cite{abadi2016}. Para um vetor de dimensão $d$, cada coordenada recebe ruído com esse desvio padrão; a norma típica do vetor de ruído cresce aproximadamente com $\sqrt{d}$. Assim, em dimensão 200, sua norma típica é cerca de 14 vezes o desvio padrão de uma coordenada.
+
+Quando o mecanismo é executado repetidamente, as garantias se compõem: mais liberações que dependem do mesmo usuário resultam em maior orçamento acumulado. A contabilidade de privacidade diferencial de Rényi (RDP) acompanha esse acúmulo e pode fornecer limites mais precisos que a soma direta dos parâmetros de cada rodada \cite{mironov2017, mironov2019}. Como a quantidade de participações varia entre usuários, é útil relatar o orçamento por perfil, e não apenas uma média.
+
+\subsubsection{Pós-processamento e normalização}
+\label{sec:posproc}
+
+A DP é preservada sob pós-processamento: se $M$ já satisfaz uma garantia e $g$ não consulta novamente os dados protegidos, publicar $g(M(D))$ não enfraquece essa garantia \cite{dwork2014}. Por exemplo, ordenar, arredondar ou dividir o resultado por uma constante pública são operações de pós-processamento. Considere a soma limitada da Equação~\eqref{eq:soma}:
+
+\begin{equation}
+S_i(D) = \sum_u \text{clip}(\delta_{u,i}, C),
+\label{eq:soma}
+\end{equation}
+
+\noindent em que há uma contribuição limitada por usuário para o item $i$ e a vizinhança é add/remove; nesse caso, a sensibilidade da soma é $C$. Dividir a soma por uma constante pública $B$ é pós-processamento; a sensibilidade do resultado passa a $C/B$.
+
+Um divisor calculado a partir dos dados não é uma constante pública e, portanto, a normalização não pode ser tratada automaticamente como pós-processamento gratuito. O ruído calibrado apenas para o numerador não basta, por si só, para garantir a privacidade do quociente: é preciso analisar a sensibilidade da função completa e a informação divulgada \cite{dwork2014}. Uma alternativa é usar um divisor público, que mantém simples a análise de sensibilidade, mas pode alterar a escala da atualização \cite{mcmahan2018}. Outra é proteger também o divisor e contabilizar essa consulta \cite{mironov2017}. Essa distinção é importante ao analisar médias ponderadas em aprendizado federado \cite{mcmahan2017, mcmahan2018}.
+
+\subsubsection{Alcance da garantia}
+
+Uma garantia de DP se aplica à unidade protegida, à relação de vizinhança e às saídas consideradas na análise. Ela não esconde automaticamente toda informação observável pelo servidor: se o protocolo revela a identidade do usuário e o item acessado, por exemplo, a ocorrência dessa interação continua exposta. Além disso, uma garantia aplicada às atualizações incrementais não cobre automaticamente o modelo inicial treinado em lote; essa etapa também precisaria ser protegida para que a garantia se estendesse ao processo completo. A agregação segura e a DP podem ser usadas de forma complementar: a primeira restringe o acesso do servidor a contribuições individuais; a segunda limita a influência de cada unidade sobre as saídas protegidas \cite{bonawitz2017, chen2022}.
+
+\section{Trabalhos Relacionados}
+\label{sec:relacionados}
+
+Os trabalhos discutidos a seguir abordam recomendação incremental, aprendizado federado em dispositivos e privacidade em filtragem colaborativa.
+
+\subsection{Recomendação incremental em fluxo}
+
+Vinagre, Jorge e Gama (2014) estudam fatoração de matrizes para recomendação com \textit{feedback} positivo em fluxo.
+
+O ISGD (\textit{Incremental Stochastic Gradient Descent}) atualiza os vetores de usuário e item conforme as interações chegam, e é avaliado de forma prequencial \cite{vinagre2014}.
+
+Neste trabalho, o ISGD é o \textit{baseline} centralizado e serve de ponto de partida para a variante federada. A análise aqui amplia o escopo para incluir a distribuição do treinamento e a proteção das atualizações.
+
+\subsection{Aprendizado federado em dispositivos}
+
+Sayapin et al. (2024) estudam a predição do próximo aplicativo em dispositivos móveis, com dados sequenciais distribuídos e servidor não confiável.
+
+O SeqMF incorpora a ordem das interações à fatoração federada; o QHarmony aplica privacidade diferencial local às informações transmitidas \cite{saiapin2024}.
+
+Este trabalho compartilha a separação entre parâmetros locais e globais e o objetivo de prever o próximo item, mas difere em três pontos: o domínio é a recomendação de filmes, e não a predição do próximo aplicativo; o protocolo é orientado a um fluxo contínuo, com agregação por item; e a privacidade é comparativa, com duas versões da agregação.
+
+\subsection{Privacidade em recomendação federada}
+
+Minto et al. (2021) tratam da privacidade das atualizações em filtragem colaborativa federada com \textit{feedback} implícito. O ponto de partida é que as atualizações transmitidas pelos clientes podem revelar informações sobre as interações que as originaram.
+
+Os autores combinam privacidade diferencial local no nível de usuário com uma rede \textit{proxy}, que remove metadados e embaralha relatórios antes do envio ao servidor. O estudo avalia o compromisso entre proteção e qualidade em dados de interação implícita \cite{minto2021}.
+
+Este trabalho não propõe novo mecanismo: avalia ruído gaussiano com contabilidade RDP e compara duas normalizações, considerando que divisores dependentes dos dados exigem análise própria de sensibilidade (Seção~\ref{sec:posproc}).
+
+\section{Materiais e Métodos}
+\label{sec:metodos}
+
+Esta seção descreve o conjunto de dados, os dois modelos comparados, o protocolo de avaliação e a camada de privacidade aplicada ao modelo. O trabalho foi organizado em três etapas. Na primeira, os hiperparâmetros foram ajustados na janela de validação, sem utilizar os dados reservados para teste. Na segunda, as configurações escolhidas foram avaliadas em fluxos independentes. Por fim, aplicou-se a camada de privacidade.
+
+\subsection{Conjunto de dados}
+\label{sec:dados}
+
+O estudo utiliza o conjunto de dados MovieLens 32M, composto por avaliações explícitas de usuários sobre filmes em uma escala de 0,5 a 5 \cite{movielens}. No pré-processamento, foram mantidas apenas as avaliações com nota igual a 5. Cada avaliação selecionada foi convertida em uma interação binária, conforme o tratamento adotado em recomendação com \textit{feedback} implícito \cite{vinagre2014}.
+
+Após o pré-processamento, o conjunto de dados passou a conter 191.915 usuários, 35.077 itens e 4.596.577 interações.
+
+As interações foram ordenadas pelo \textit{timestamp} antes da divisão dos dados, preservando a sequência temporal entre os eventos. Foram considerados dois particionamentos. No primeiro, 10\% das interações formam o conjunto de treino inicial, 10\% são reservadas para validação e 80\% constituem o fluxo incremental de teste. No segundo, 20\% das interações formam o treino inicial e 80\% são utilizadas no fluxo incremental. Em ambos os casos, a etapa incremental processa apenas eventos posteriores aos usados no treinamento inicial. A Tabela~\ref{tab:janelas} resume as janelas resultantes.
+
+\begin{table}[ht]
+\centering
+\caption{Janelas de avaliação.}
+\label{tab:janelas}
+\begin{tabular}{lcccc}
+\hline
+\textbf{Janela} & \textbf{Eventos} & \textbf{Usuários} & \textbf{Catálogo} & \textbf{Frios} \\
+\hline
+Validação de hiperparâmetros (10-10-80) & 459.657 & 14.628 & 3.223 & 98\% \\
+Teste (20-80) & 3.677.261 & 146.787 & 35.049 & 99,9\% \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{ISGD}
+\label{sec:isgd}
+
+O ISGD (\textit{Incremental Stochastic Gradient Descent}) é um modelo de fatoração de matrizes incremental proposto por Vinagre, Jorge e Gama \cite{vinagre2014} para recomendação com \textit{feedback} positivo em fluxo de dados.
+
+O modelo representa usuários e itens por vetores latentes e estima sua afinidade pelo produto interno (Seção~\ref{sec:mf}). Para cada interação, os gradientes de ambos os vetores são calculados a partir dos valores anteriores à atualização; a escala do gradiente é incorporada à taxa de aprendizado usada na implementação.
+
+Na implementação adotada neste trabalho, a partição inicial é processada evento a evento pelo próprio ISGD, antes da avaliação no fluxo de teste. Os vetores de usuário e de item são atualizados a cada interação e mantidos para a fase seguinte; não há uma etapa separada de treinamento em lote.
+
+O ISGD mantém um único estado global e processa as interações sequencialmente, sem comunicação ou agregação. É o \textit{baseline} centralizado para a comparação com a variante federada.
+
+
+\subsection{ISGD federado}
+\label{sec:fisgd}
+
+O ISGD federado distribui a atualização entre clientes associados aos usuários, que mantêm localmente seus vetores de usuário e cópias dos vetores de item. Os clientes enviam atualizações por item para agregação, sem transferir o histórico completo. A partição inicial, contudo, é usada em treinamento centralizado em lote para inicializar os vetores de item; os vetores de usuário desse treino são descartados e inicializados localmente quando o usuário aparece no fluxo. Assim, a garantia de privacidade não cobre essa etapa centralizada.
+
+Há também diferenças em relação ao ISGD centralizado: o procedimento de inicialização não é o mesmo e, na atualização federada, o vetor de item é atualizado após o vetor de usuário. Portanto, os resultados não isolam exclusivamente o efeito da federação. O fluxo e a agregação são detalhados a seguir.
+
+
+\subsubsection{Funcionamento do fluxo federado}
+
+\begin{enumerate}
+    \item Os vetores de item inicializados em lote são distribuídos aos clientes.
+    \item A cada interação, o cliente atualiza localmente os vetores de usuário e item e acumula as alterações.
+    \item No limite de agregação, o servidor combina as atualizações por item, atualiza o modelo global e redistribui os vetores atualizados.
+\end{enumerate}
+
+Intervalos maiores reduzem as sincronizações, mas permitem maior divergência entre as cópias locais e o estado global.
+
+\subsubsection{Agregação das contribuições}
+
+O cliente envia a atualização da Equação~\eqref{eq:atualizacao}, isto é, o deslocamento desde a sincronização anterior, como na formulação de diferenças do FedAvg \cite{mcmahan2017}. O servidor agrupa as atualizações por item e calcula a média ponderada da Equação~\eqref{eq:media}, usando como peso o número de interações $n_u$ no intervalo. Em seguida, redistribui o vetor agregado; as atualizações seguintes são medidas a partir desse novo estado.
+
+\subsection{Protocolo de avaliação}
+\label{sec:protocolo}
+
+A avaliação é prequencial (\textit{test-then-train}): o modelo ranqueia os itens com seu estado anterior ao evento, calcula HR@20 e NDCG@20 e, em seguida, atualiza-se. Itens já observados pelo usuário são removidos do ranking (Seção~\ref{sec:metricas}).
+
+
+\subsection{Camada de privacidade}
+\label{sec:privacidade}
+
+A proteção é aplicada às contribuições por item, e não ao modelo inteiro como no DP-FedAvg \cite{mcmahan2018}, pois a agregação é feita por item: na versão ponderada, cada contribuição é multiplicada pelo número de interações do cliente; na não ponderada, usa-se $\delta_{u,i}$ sem esse peso. As contribuições são recortadas em norma $L_2$ por $C$, e adiciona-se ruído gaussiano à soma por item e rodada. O limite $C$ corresponde ao percentil 95 das normas observadas na validação, separado por versão.
+
+Comparam-se duas normalizações. A \textbf{versão 1} calcula a média ponderada por atividade, dividindo por $\sum_u n_u$; sua garantia é condicional a que pesos e divisor sejam públicos e não protege essas contagens. A \textbf{versão 2} soma contribuições não ponderadas e usa o divisor público $B=1$. Com uma contribuição recortada por usuário e item, sua sensibilidade sob vizinhança add/remove é $C$, mas a escala da atualização muda. Em ambas, $\sigma$ multiplica o desvio padrão relativo a $C$.
+
+Como $C$ foi escolhido com dados de validação, a garantia é condicional a esse parâmetro; se a validação também for protegida, sua seleção precisa ser contabilizada ou usar dados independentes. O orçamento cobre apenas liberações incrementais, não o treino centralizado inicial. Além disso, no mecanismo central, o servidor vê as contribuições individuais antes de somar e adicionar ruído: a garantia não as oculta dele.
+
+O orçamento é contabilizado por RDP com $\delta=10^{-5}$ (da ordem de $1/146.787$ usuários no teste) e reportado por perfil, pois o número de liberações varia entre usuários.
+
+\section{Experimentos e Resultados}
+\label{sec:resultados}
+
+Os experimentos usam os modelos das Seções~\ref{sec:isgd} e~\ref{sec:fisgd}. Entre validação e teste, o catálogo cresce cerca de 11 vezes e os usuários frios passam de 98\% para 99,9\%.
+
+\subsection{Otimização de hiperparâmetros}
+\label{sec:grid}
+
+Os hiperparâmetros foram ajustados separadamente por busca em grade, usando os primeiros 20\% dos dados (10\% para treino e 10\% para validação), sem consultar o fluxo de teste.
+
+Selecionou-se pelo HR@20, usando NDCG@20 como desempate. Na Tabela~\ref{tab:grid}, $d$ é a dimensão latente, $reg$ a regularização, $lr$ a taxa de aprendizado, $iter$ os passos de gradiente por interação e $agg$ o número de agregações.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\caption{Valores testados na busca e melhores configurações de cada modelo. As faixas indicam o menor e o maior valor; a busca foi sequencial, com granularidade variável.}
+\label{tab:grid}
+\begin{tabular}{lp{3.3cm}p{3.6cm}cc}
+\hline
+\textbf{Hiperparâmetro} & \textbf{Testados (ISGD)} & \textbf{Testados (federado)} & \textbf{Melhor ISGD} & \textbf{Melhor federado} \\
+\hline
+$d$ & 70, 100, 130, 140, 150, 160, 170, 175, 180, 185 & 140, 160, 180, 190, 195, 200, 205, 210, 220, 240 & 180 & 200 \\
+$reg$ & 0,38--0,55 (14 valores) & 0,32--0,78 (28 valores) & 0,475 & 0,40 \\
+$lr$ & 0,095--0,40 (11 valores) & 0,05--0,60 (21 valores) & 0,11 & 0,12 \\
+$iter$ & 8, 9, 10, 11, 12, 13, 14, 15, 16 & 4, 5, 6, 7, 8, 9, 10, 12, 15 & 8 & 8 \\
+$agg$ & --- & 1.000; 2.000; 3.000; 5.000; 8.000; 12.000; 16.000; 20.000; 24.000; 32.000; 40.000; 48.000; 64.000; 96.000 & --- & 64.000 \\
+\hline
+\end{tabular}
+\end{table}
+
+No modelo federado, 64.000 rodadas deram o maior HR@20, mas o ganho sobre 24.000 foi de 0,0002 (0,36\%) e o tempo quase dobrou (Tabela~\ref{tab:rodadas}). Como a diferença é pequena e de uma única execução, os testes seguintes usaram 24.000 rodadas.
+
+\begin{table}[ht]
+\centering
+\caption{Qualidade e custo em função do número de rodadas.}
+\label{tab:rodadas}
+\begin{tabular}{rcccc}
+\hline
+\textbf{Rodadas} & \textbf{Eventos por rodada} & \textbf{HR@20} & \textbf{NDCG@20} & \textbf{Tempo (s)} \\
+\hline
+24.000 & 19,2 & 0,062586 & 0,024891 & 678 \\
+64.000 & 7,2 & \textbf{0,062812} & \textbf{0,025004} & 1.295 \\
+96.000 & 4,8 & 0,062795 & 0,025001 & 1.619 \\
+\hline
+\end{tabular}
+\end{table}
+
+O intervalo efetivo depende do tamanho do fluxo. Na validação, o modelo federado atingiu HR@20 $=0{,}062586$ e NDCG@20 $=0{,}024891$, contra $0{,}057504$ e $0{,}023105$ do ISGD (vantagens de 8,8\% e 7,7\%).
+
+\subsection{Desempenho dos modelos}
+\label{sec:2080}
+
+As configurações selecionadas foram reexecutadas no particionamento 20-80: 919.315 eventos para treino inicial e 3.677.261 no fluxo (Tabela~\ref{tab:2080base}).
+
+\begin{table}[ht]
+\centering
+\caption{Desempenho na janela 20-80 com as configurações selecionadas.}
+\label{tab:2080base}
+\begin{tabular}{lccc}
+\hline
+\textbf{Modelo} & \textbf{HR@20} & \textbf{NDCG@20} & \textbf{Tempo} \\
+\hline
+ISGD & \textbf{0,052199} & \textbf{0,023090} & 3.941 s \\
+Federado (intervalo 20) & 0,048810 & 0,020979 & 5.367 s \\
+\hline
+\end{tabular}
+\end{table}
+
+O ISGD supera o modelo federado em 6,5\% de HR@20 e 9,1\% de NDCG@20, com custo 36\% menor. Como 99,9\% dos usuários são frios, o efeito da inicialização não pode ser separado do aprendizado no fluxo.
+
+A Figura~\ref{fig:moveis2080} apresenta as médias móveis das métricas em janelas de 20.000 eventos; as tendências são semelhantes, mas não permitem identificar a causa da diferença entre modelos.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.74\textwidth]{comparativo_metricas_moveis_20-80.pdf}
+\caption{Médias móveis de HR@20 e NDCG@20 na janela 20-80, em janelas de 20.000 eventos.}
+\label{fig:moveis2080}
+\end{figure}
+
+\subsection{Resultados de privacidade}
+
+A varredura cobriu oito níveis de ruído ($0{,}001$ a $1{,}0$) por versão, além dos controles sem ruído. A Tabela~\ref{tab:custo} destaca três, com HR@20, NDCG@20 e orçamento.
+
+\subsubsection{Calibração}
+
+A calibração mediu a distribuição das contribuições antes de escolher o limiar de \textit{clipping}. Para as atualizações não ponderadas, a norma tem média 0,0941, p50 0,0467, p95 0,3948 e máximo 0,6626. O grupo de agregação tem tamanho médio 1,016, com p90 igual a 1 e máximo 20. A soma dos pesos de atividade, que é o divisor da média ponderada, tem média 7,887, p50 7 e máximo 20.
+
+Esses valores ajudam a interpretar os testes. O limite inicial $C=0{,}40$ fica acima do percentil 95, mas abaixo do máximo, de modo que recorta a cauda da distribuição e não a maioria das contribuições. Além disso, como o grupo de agregação tem tamanho próximo de 1, há pouca diluição do ruído entre contribuições nessa configuração.
+
+\subsubsection{Fronteiras na validação}
+
+As versões da Seção~\ref{sec:privacidade} foram comparadas com o mesmo $\sigma$ e número de liberações, resultando no mesmo orçamento. Os limites calibrados no percentil 95 foram $C=2{,}50$ e $C=4{,}38$, respectivamente. A Tabela~\ref{tab:custo} mostra os resultados antes e depois do \textit{clipping} e do ruído.
+
+\begin{table}[ht]
+\centering
+\caption{Qualidade na validação para as regras de agregação e níveis de perturbação avaliados. A linha de recomendação aleatória corresponde ao ranking uniforme usado como piso de comparação e não envolve ruído de DP. Em negrito, o maior HR@20 em cada condição de perturbação; empates não são destacados.}
+\label{tab:custo}
+\begin{tabular}{lcc}
+\hline
+\textbf{Configuração} & \textbf{Versão 1: ponderada} & \textbf{Versão 2: não ponderada} \\
+\hline
+sem DP & 0,062549 (100\%) & 0,062549 (100\%) \\
+agregação sob hipótese de divisor público & \textbf{0,062549 (100\%)} & 0,029679 (47,5\%) \\
++ \textit{clipping} calibrado & \textbf{0,061063 (97,6\%)} & 0,032128 (51,4\%) \\
++ ruído $\sigma = 0{,}01$ & 0,011102 (17,7\%) & \textbf{0,033582 (53,7\%)} \\
++ ruído $\sigma = 0{,}05$ & 0,008928 (14,3\%) & \textbf{0,023722 (37,9\%)} \\
++ ruído $\sigma = 0{,}5$ & \textbf{0,011931 (19,1\%)} & 0,009122 (14,6\%) \\
+recomendação aleatória & 0,0091 (14,5\%) & 0,0091 (14,5\%) \\
+\hline
+\end{tabular}
+\end{table}
+
+Na validação, a soma não ponderada teve HR@20 52,5\% menor que a média ponderada; a diferença combina remoção dos pesos e mudança do divisor. Com $C$ calibrado, o \textit{clipping} reduziu o HR em 2,4\% na versão 1 e o elevou em 8,3\% na versão 2, podendo atuar como regularização. Para os valores testados, a versão 2 tem vantagem na faixa intermediária de $\varepsilon$ ($10^3$ a $10^6$); a versão 1 se sai melhor quando o ruído é desprezível ou ambas se aproximam da recomendação aleatória.
+
+Na versão 2, somar as atualizações sem divisão pode gerar passos maiores para itens com múltiplas contribuições. A saturação das normas é compatível com esse efeito, mas não prova insensibilidade ao ruído.
+
+A Figura~\ref{fig:fronteira} mostra as fronteiras de utilidade e privacidade; com orçamento baixo, ambas se aproximam da recomendação aleatória.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.68\textwidth]{fronteira_versoes.pdf}
+\caption{Fronteira utilidade $\times$ privacidade na validação. Cada ponto é uma configuração de ruído; as linhas pontilhadas marcam os \textit{baselines} sem DP.}
+\label{fig:fronteira}
+\end{figure}
+
+\subsubsection{Confirmação na janela 20-80}
+
+\begin{table}[ht]
+\centering
+\caption{Confirmação na janela 20-80.}
+\label{tab:2080}
+\begin{tabular}{lcccc}
+\hline
+\textbf{Configuração} & \textbf{HR@20} & \textbf{NDCG@20} & \textbf{$\varepsilon$ médio} & \textbf{$\varepsilon$ máximo} \\
+\hline
+versão 1, sem DP & 0,048810 & 0,020979 & $\infty$ & $\infty$ \\
+versão 2, sem DP & 0,049412 & 0,021179 & $\infty$ & $\infty$ \\
+versão 2, $\sigma = 0{,}01$ & 0,004238 & 0,001609 & $1{,}4 \times 10^5$ & $3{,}0 \times 10^7$ \\
+versão 2, $\sigma = 0{,}05$ & 0,013191 & 0,006975 & $5{,}6 \times 10^3$ & $1{,}2 \times 10^6$ \\
+\hline
+\end{tabular}
+\end{table}
+
+Na janela 20-80, os \textit{baselines} são próximos (0,0494 e 0,0488), ao contrário da validação. Os experimentos não isolam a causa; nesse particionamento, as regras de agregação também têm resultados próximos.
+
+O HR@20 não varia monotonicamente: $\sigma=0{,}05$ supera $\sigma=0{,}01$ por 3,1 vezes, embora tenha orçamento menor. O usuário mais ativo participa de 5.525 liberações. Entre os pontos testados, $\sigma=0{,}05$ obteve o melhor HR, 5,8 vezes a recomendação aleatória e 27\% do \textit{baseline} sem ruído.
+
+\subsection{Discussão}
+
+Os resultados variam entre janelas: o modelo federado supera o ISGD em 8,8\% na validação, mas fica 6,5\% atrás no fluxo longo. Além do catálogo, da proporção de usuários frios e do tamanho do fluxo, diferem a inicialização e a ordem de atualização dos modelos; portanto, não é possível atribuir a mudança a um único fator. Heterogeneidade e esparsidade são desafios conhecidos em FL \cite{li2020}, mas não foram isolados neste experimento.
+
+Na validação, a soma não ponderada obteve HR@20 52,5\% menor que a média ponderada, antes do ruído. Como mudam tanto os pesos quanto o divisor, o efeito de cada escolha não pode ser separado. Na janela 20-80, as regras tiveram resultados próximos. Isso reforça que a agregação deve ser avaliada junto com o mecanismo de privacidade.
+
+O orçamento também varia por usuário: para o mais ativo, com 5.525 liberações, a extrapolação indica que $\varepsilon\approx1$ exigiria $\sigma$ próximo de 400. Esse valor depende do mecanismo e da composição usados. Na validação, um \textit{ranker} de popularidade alcança HR@20 de 0,126, cerca do dobro do modelo federado sem ruído, resultado compatível com a importância da popularidade em recomendação \cite{steck2011}.
+
+\subsection{Limitações}
+
+As principais limitações são:
+
+\begin{enumerate}
+\item \textbf{Avaliação.} As 121 configurações foram selecionadas com uma única semente; além disso, \texttt{aggregations} representa intervalos diferentes conforme o tamanho do fluxo.
+\item \textbf{Dados.} Foram mantidas apenas avaliações com nota 5, reduzindo o conjunto a 4,6 milhões de interações e excluindo usuários e itens sem essas avaliações.
+\item \textbf{Comparação dos modelos.} ISGD e FISGD diferem na inicialização e na ordem de atualização; o efeito isolado da federação não foi medido.
+\item \textbf{Privacidade.} A versão 1 pressupõe pesos e divisor públicos; a escolha de $C$ a partir da validação não foi contabilizada. A garantia cobre apenas as atualizações incrementais, e o servidor central vê contribuições individuais.
+\item \textbf{Orçamento.} O número de liberações varia por usuário; para o mais ativo, estima-se $\sigma\approx400$ para alcançar $\varepsilon\approx1$.
+\item \textbf{Sistema.} Não foram simuladas latência ou largura de banda. Também há divergência entre sincronizações e o conjunto não permite avaliar interações repetidas do mesmo par.
+\end{enumerate}
+
+\section{Conclusões}
+\label{sec:conclusoes}
+
+Comparamos o ISGD centralizado à variante federada, que inicializa os vetores de item em lote e agrega atualizações por item, e avaliamos privacidade diferencial nas atualizações incrementais. Os modelos foram ajustados na validação e testados em um fluxo de 3,67 milhões de eventos.
+
+O modelo federado ficou próximo do centralizado: o HR@20 foi 8,8\% maior na validação e 6,5\% menor no fluxo longo. Esse resultado é compatível com o objetivo da arquitetura federada, que não é superar o modelo centralizado, mas manter qualidade competitiva sem centralizar os dados e permitir a aplicação de privacidade diferencial. As diferenças entre janelas e procedimentos de inicialização impedem atribuir a variação a uma causa única.
+
+Na validação, a soma não ponderada com divisor público teve HR@20 52,5\% inferior à média ponderada antes do ruído; como pesos e divisor mudam juntos, não se isola o efeito de cada um. Nos níveis testados para $\varepsilon\le10^3$, o ruído necessário levou as variantes privadas para perto da recomendação aleatória. No menor ruído testado ($\sigma=0{,}01$), a versão não ponderada preservou 53,7\% do HR@20 sem ruído (0,0336), ainda bem acima da recomendação aleatória. O custo da DP, portanto, é o fator dominante nos orçamentos mais restritos, enquanto o modelo federado sem ruído permaneceu competitivo. O orçamento variou entre usuários, reforçando a importância de reportá-lo por perfil.
+
+Trabalhos futuros incluem investigar agregação segura, explorar técnicas de privacidade mais recentes e escaláveis, como privacidade diferencial local ou mecanismos híbridos, e avaliar o modelo sob \textit{concept drift} e com participação parcial de clientes.
+
+\bibliographystyle{sbc}
+\bibliography{sbc-template}
+
+\end{document}

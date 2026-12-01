@@ -2,7 +2,7 @@ import time
 import numpy as np
 import logging
 from params import *
-from load_cache import (train_data, test_data)
+from load_isgd_cache import (train_data, test_data)
 from logs_paths import output_path
 
 logging.basicConfig(
@@ -60,30 +60,103 @@ def process_iter(users, items, seen_online, uid, item_id, evaluate, scale):
 
     return hit, hit_rate_time
 
-def run_phase(data, phase, evaluate, users, items, seen_online, scale, time_dataset):
+
+def run_phase(data, phase, evaluate, users, items, seen_online, scale, time_dataset,
+              collect_history=False):
     logger.info(f'[{phase}] starting | Time={time.perf_counter() - time_dataset:.2f}s')
     hits = 0
+    ndcg_sum = 0.0
     total_predictions = 0
     total_hit_rate_time = 0.0
+    hit_history = []
+    ndcg_history = []
+    item_ids = list(items) if evaluate else []
+    item_positions = {
+        item_id: position
+        for position, item_id in enumerate(item_ids)
+    }
+    active_item_count = len(item_ids)
+    if evaluate:
+        unseen_items = {item_id for _, item_id in data}
+        unseen_items.difference_update(item_positions)
+        capacity = active_item_count + len(unseen_items)
+        items_matrix = np.empty((capacity, hidden_dim))
+        if item_ids:
+            items_matrix[:active_item_count] = np.stack(
+                [items[item_id] for item_id in item_ids]
+            )
+    else:
+        items_matrix = np.empty((0, hidden_dim))
 
     phase_start = time.perf_counter()
 
     for uid, item_id in data:
-        hit, hit_rate_time = process_iter(users, items, seen_online, uid, item_id, evaluate, scale)
+        user_vector = get_init(users, uid, scale)
+        item_vector = get_init(items, item_id, scale)
+        hit = None
+        hit_rate_time = 0.0
+        ndcg = 0.0
+
+        if evaluate:
+            eval_start = time.perf_counter()
+            if item_id not in item_positions:
+                item_positions[item_id] = len(item_ids)
+                item_ids.append(item_id)
+                items_matrix[active_item_count] = item_vector
+                active_item_count += 1
+
+            scores = np.dot(items_matrix[:active_item_count], user_vector)
+            seen = seen_online.get(uid, set())
+            if seen:
+                seen_positions = [
+                    item_positions[candidate_id]
+                    for candidate_id in seen
+                    if candidate_id in item_positions
+                ]
+                scores[seen_positions] = -np.inf
+
+            top_k = min(k, len(item_ids))
+            top_k_positions = np.argpartition(-scores, top_k - 1)[:top_k]
+            item_position = item_positions[item_id]
+            hit = item_position in top_k_positions
+            if hit:
+                rank = int(np.count_nonzero(
+                    scores[top_k_positions] > scores[item_position]
+                ))
+                ndcg = 1.0 / np.log2(rank + 2)
+            hit_rate_time = time.perf_counter() - eval_start
+
+        users[uid], items[item_id] = user_item_update(
+            user_vector,
+            item_vector,
+        )
+        if evaluate:
+            items_matrix[item_positions[item_id]] = items[item_id]
+        seen_online.setdefault(uid, set()).add(item_id)
 
         if evaluate:
             if hit:
                 hits += 1
+            ndcg_sum += ndcg
             total_predictions += 1
             total_hit_rate_time += hit_rate_time
-
-            #logger.info(f'HR@{k}: {hits / total_predictions:.4f}')
-
+            if collect_history:
+                hit_history.append(1 if hit else 0)
+                ndcg_history.append(float(ndcg))
     logger.info(f'[{phase}] Finished | Time={time.perf_counter() - phase_start:.2f}s')
     if evaluate:
         logger.info(f'HR@{k}: {hits / total_predictions:.4f}')
+        logger.info(f'NDCG@{k}: {ndcg_sum / total_predictions:.4f}')
         logger.info(f'Hit Rate Total Time: {total_hit_rate_time:.4f}s')
         logger.info(f'Hit Rate Avg Time: {total_hit_rate_time / total_predictions:.6f}s')
+        logger.info(f'NDCG Total: {ndcg_sum:.4f}')
+    return {
+        'hits': hits,
+        'ndcg_sum': ndcg_sum,
+        'total_predictions': total_predictions,
+        'hit_history': hit_history,
+        'ndcg_history': ndcg_history,
+    }
 
 def main():
     np.random.seed(42)
